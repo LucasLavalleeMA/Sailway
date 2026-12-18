@@ -1,0 +1,795 @@
+import { useEffect, useRef } from 'preact/hooks';
+import { SuggestInput } from './SuggestInput';
+import { resizeLiteral } from '../core/sheet';
+import { signal, useSignal, type Signal } from '@preact/signals';
+import type { CellFormat, GridRange } from '../core/model';
+import { cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
+import type { WorkspaceStore } from '../core';
+import { appendCalculatorExpression } from '../core/calculator';
+import {
+  clearBlock, columnIndexFromLetters, columnLetter, entryFormula, formatNumber, formatStyle, isFormulaEntry,
+  parseClipboard, parseEntry, rawValue, sanitizeName, sheetColumns, writeBlock, type SheetColumn,
+} from '../core/sheet';
+
+export interface Selection { col: number; row: number; col2: number; row2: number }
+
+/** Shared so the ribbon can follow the selection. */
+export const sheetSelection = signal<Selection>({ col: 0, row: 0, col2: 0, row2: 0 });
+
+export interface SheetActions {
+  /** Selected cell rectangle(s), absolute sheet coordinates. */
+  selectedRange(): GridRange;
+  /** Per-cell format of the active cell. */
+  activeFormat(): CellFormat;
+  /** Variable format fallback shown when the active cell has no format of its own. */
+  format(patch: Partial<CellFormat>, border?: 'all' | 'outer' | 'none', clear?: boolean): void;
+  tableStyle(style: TableStyle): void;
+  copy(): void;
+  cut(): void;
+  paste(): Promise<void>;
+  clear(): void;
+  selectedNodeId(): string | null;
+  selectedNodeIds(): string[];
+}
+
+interface Editing { col: number; row: number; text: string; typed: boolean }
+interface CellInfo { column: SheetColumn; kind: 'name' | 'data'; dr: number; ext?: boolean }
+interface MoveGhost { nodeId: string; col: number; row: number; valid: boolean; swapWith?: string; set: string[]; dc: number; dr: number; reason?: string }
+
+const MIN_ROWS = 40;
+const CELL_W = 96;
+const ROW_HEAD = 46;
+const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
+const key = (c: number, r: number) => `${c},${r}`;
+
+/**
+ * Freeform spreadsheet: every variable is a block with its own spot on an unbounded grid. The name
+ * sits in the block's first row and the data below it. Spots are stored as `x.Column` / `x.Row`
+ * lines in the text, so the text stays the single source of truth.
+ */
+export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
+  store: WorkspaceStore;
+  onCsv?: (file: File) => void;
+  selectedVar: Signal<string | null>;
+  actions: { current: SheetActions | null };
+  onError: (message: string) => void;
+}) {
+  const sel = sheetSelection;
+  const editing = useSignal<Editing | null>(null);
+  const fxDraft = useSignal<string | null>(null);
+  const boxDraft = useSignal<string | null>(null);
+  const ghost = useSignal<MoveGhost | null>(null);
+  const resize = useSignal<{ nodeId: string; rows: number; cols: number; valid: boolean } | null>(null);
+  const viewWidth = useSignal(900);
+  const dragging = useRef(false);
+  const moveRef = useRef<{ nodeId: string; x: number; y: number; active: boolean; set: string[]; grabCol: number; grabRow: number } | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const cancelled = useRef(false);
+  const created = useRef(false);
+
+  const columns = sheetColumns(store.workspace.value);
+  const cells = new Map<string, CellInfo>();
+  let usedCols = 0, usedRows = 0;
+  for (const column of columns) {
+    usedCols = Math.max(usedCols, column.gridCol + 1);
+    const height = Math.max(1, column.rowCount);
+    cells.set(key(column.gridCol, column.gridRow), { column, kind: 'name', dr: -1 });
+    for (let dr = 0; dr < height; dr++) cells.set(key(column.gridCol, column.gridRow + 1 + dr), { column, kind: 'data', dr });
+    usedRows = Math.max(usedRows, column.gridRow + height + 2);
+  }
+  // The cell right under a literal block extends it when typed into.
+  for (const column of columns) {
+    const spot = key(column.gridCol, column.gridRow + 1 + Math.max(1, column.rowCount));
+    if (column.literal && !cells.has(spot)) cells.set(spot, { column, kind: 'data', dr: Math.max(1, column.rowCount), ext: true });
+  }
+  const totalCols = Math.max(usedCols + 2, Math.ceil((viewWidth.value - ROW_HEAD) / CELL_W));
+  const rowCount = Math.max(MIN_ROWS, usedRows + 12);
+  const at = (c: number, r: number) => cells.get(key(c, r));
+
+  const current = sel.value;
+  const active = { col: current.col, row: current.row };
+  const left = Math.min(current.col, current.col2), right = Math.max(current.col, current.col2);
+  const top = Math.min(current.row, current.row2), bottom = Math.max(current.row, current.row2);
+  const activeInfo = at(active.col, active.row);
+  const activeColumn: SheetColumn | undefined = activeInfo?.column;
+
+  const fail = (error: unknown) => onError(error instanceof Error ? error.message : String(error));
+  const setSel = (next: Selection) => {
+    sel.value = next;
+    const column = at(next.col, next.row)?.column;
+    if (column && selectedVar.peek() !== column.nodeId) selectedVar.value = column.nodeId;
+  };
+  const moveTo = (col: number, row: number, extend = false) => {
+    const c = Math.max(0, Math.min(totalCols - 1, col));
+    const r = Math.max(0, Math.min(rowCount - 1, row));
+    setSel(extend ? { ...sel.peek(), col2: c, row2: r } : { col: c, row: r, col2: c, row2: r });
+  };
+
+  useEffect(() => {
+    const element = wrapRef.current;
+    if (!element) return;
+    const measure = () => { viewWidth.value = element.clientWidth || 900; };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+
+  // Follow selection made in the node view.
+  useEffect(() => {
+    const id = selectedVar.value;
+    if (!id) return;
+    if (at(sel.peek().col, sel.peek().row)?.column.nodeId === id) return;
+    const column = columns.find((item) => item.nodeId === id && item.sub === 0);
+    if (column) sel.value = { col: column.gridCol, row: column.gridRow, col2: column.gridCol, row2: column.gridRow };
+  }, [selectedVar.value]);
+
+  useEffect(() => {
+    wrapRef.current?.querySelector('.cell-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [current.col, current.row, current.col2, current.row2]);
+
+  const nodeColumns = (nodeId: string) => columns.filter((column) => column.nodeId === nodeId);
+
+  const applyFormulas = (formulas: Map<string, string>) => {
+    store.transaction(() => {
+      for (const [nodeId, formula] of formulas) {
+        const column = columns.find((item) => item.nodeId === nodeId);
+        if (column) store.setCellFormula(nodeId, column.cellId, formula);
+      }
+    });
+    if (store.parseError.value) throw new Error(store.parseError.value);
+  };
+
+  const usedNames = () => new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
+
+  const createVariables = (definitions: string[]) => {
+    let text = store.text.value;
+    for (const definition of definitions) text = appendCalculatorExpression(text, definition);
+    if (!store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not create variable');
+  };
+
+  /** Pin a freshly created variable to the cell it was typed into (only when auto-layout would put it elsewhere). */
+  const pinTo = (name: string, col: number, headerRow: number) => {
+    const created = sheetColumns(store.workspace.value).find((item) => item.name === name && item.sub === 0);
+    if (created && (created.gridCol !== col || created.gridRow !== headerRow)) store.setVariableFormat([created.nodeId], { Column: col + 1, Row: headerRow + 1 });
+  };
+
+  const createAt = (c: number, r: number, text: string) => {
+    if (!text) return;
+    const used = usedNames();
+    let name: string, definition: string, headerRow = r, selectRow = r;
+    if (isFormulaEntry(text)) {
+      name = sanitizeName('v', used, 'v');
+      definition = `${name} = ${entryFormula(text)}`;
+    } else if (IDENT.test(text)) {
+      if (used.has(text)) throw new Error(`"${text}" is already a variable`);
+      name = text;
+      definition = `${name} = 0`;
+    } else {
+      name = sanitizeName('v', used, 'v');
+      headerRow = Math.max(0, r - 1);
+      const dr = r - headerRow - 1 < 0 ? 0 : r - headerRow - 1;
+      const items = Array(dr + 1).fill(0);
+      items[dr] = parseEntry(text);
+      definition = `${name} = ${JSON.stringify(dr === 0 ? items[0] : items)}`;
+      selectRow = headerRow + 1 + dr;
+    }
+    store.transaction(() => { createVariables([definition]); pinTo(name, c, headerRow); });
+    // A name leaves the value cell ready to type into; a value leaves the name cell ready.
+    const nextRow = IDENT.test(text) && !isFormulaEntry(text) ? headerRow + 1 : headerRow;
+    void selectRow;
+    sel.value = { col: c, row: nextRow, col2: c, row2: nextRow };
+    created.current = true;
+  };
+
+  const commit = (c: number, r: number, raw: string) => {
+    try {
+      const info = at(c, r);
+      const text = raw.trim();
+      if (!info || (info.ext && IDENT.test(text) && !isFormulaEntry(text))) { createAt(c, r, text); return; }
+      const { column } = info;
+      if (info.kind === 'name') {
+        if (!text) return;
+        if (isFormulaEntry(text)) applyFormulas(new Map([[column.nodeId, entryFormula(text)]]));
+        else if (text !== column.name) {
+          if (!IDENT.test(text)) throw new Error('A variable name starts with a letter and uses letters, digits and _');
+          store.setVariableName(column.nodeId, text);
+        }
+        return;
+      }
+      const own = nodeColumns(column.nodeId);
+      if (!text) { applyFormulas(clearBlock(own, column.sub, column.sub, info.dr, info.dr)); return; }
+      if (isFormulaEntry(text) || !column.literal) {
+        if (!isFormulaEntry(text) && !column.literal) {
+          throw new Error(`"${column.name}" is computed. Type = followed by a formula to replace it, or edit its formula.`);
+        }
+        applyFormulas(new Map([[column.nodeId, entryFormula(text)]]));
+        return;
+      }
+      applyFormulas(writeBlock(own, column.sub, info.dr, [[text]]));
+    } catch (error) {
+      fail(error);
+    }
+  };
+
+  const finishEdit = (move: 'down' | 'right' | 'left' | 'up' | 'none', save = true) => {
+    const edit = editing.peek();
+    if (!edit) return;
+    editing.value = null;
+    cancelled.current = true;
+    created.current = false;
+    if (save) commit(edit.col, edit.row, edit.text);
+    if (created.current) { created.current = false; queueMicrotask(() => { cancelled.current = false; wrapRef.current?.focus(); }); return; }
+    const { col, row } = sel.peek().col === edit.col && sel.peek().row === edit.row ? edit : sel.peek();
+    if (move === 'down') moveTo(col, row + 1);
+    else if (move === 'up') moveTo(col, row - 1);
+    else if (move === 'right') moveTo(col + 1, row);
+    else if (move === 'left') moveTo(col - 1, row);
+    else moveTo(col, row);
+    queueMicrotask(() => { cancelled.current = false; wrapRef.current?.focus(); });
+  };
+
+  const beginEdit = (col: number, row: number, text?: string) => {
+    const info = at(col, row);
+    const base = !info ? '' : info.kind === 'name' ? info.column.name : info.ext ? '' : rawValue(info.column.values[info.dr]);
+    editing.value = { col, row, text: text ?? base, typed: text !== undefined };
+  };
+
+  const cellRaw = (c: number, r: number): string => {
+    const info = at(c, r);
+    if (!info) return '';
+    if (info.kind === 'name') return info.column.sub === 0 ? info.column.name : '';
+    return info.ext ? '' : rawValue(info.column.values[info.dr]);
+  };
+
+  const selectionTsv = () => {
+    const lines: string[] = [];
+    for (let r = top; r <= bottom; r++) {
+      const row: string[] = [];
+      for (let c = left; c <= right; c++) row.push(cellRaw(c, r));
+      lines.push(row.join('\t'));
+    }
+    return lines.join('\n');
+  };
+
+  const selectedNodeIdList = () => {
+    const ids = new Set<string>();
+    for (let c = left; c <= right; c++) for (let r = top; r <= bottom; r++) { const info = at(c, r); if (info) ids.add(info.column.nodeId); }
+    return [...ids];
+  };
+
+  const clearSelection = () => {
+    try {
+      const names = new Set<string>();
+      const perNode = new Map<string, { subs: number[]; rows: number[] }>();
+      for (let c = left; c <= right; c++) for (let r = top; r <= bottom; r++) {
+        const info = at(c, r);
+        if (!info) continue;
+        if (info.kind === 'name') { names.add(info.column.nodeId); continue; }
+        if (info.ext) continue;
+        const entry = perNode.get(info.column.nodeId) ?? { subs: [], rows: [] };
+        entry.subs.push(info.column.sub); entry.rows.push(info.dr);
+        perNode.set(info.column.nodeId, entry);
+      }
+      if (names.size) { store.removeNodes([...names]); return; }
+      const formulas = new Map<string, string>();
+      for (const [nodeId, entry] of perNode) {
+        const own = nodeColumns(nodeId);
+        const result = clearBlock(own, Math.min(...entry.subs), Math.max(...entry.subs), Math.min(...entry.rows), Math.max(...entry.rows));
+        for (const [id, formula] of result) formulas.set(id, formula);
+      }
+      if (formulas.size) applyFormulas(formulas);
+    } catch (error) { fail(error); }
+  };
+
+  const pasteText = (text: string) => {
+    try {
+      const block = parseClipboard(text);
+      const width = Math.max(...block.map((row) => row.length));
+      const r0 = top, c0 = left;
+      const writes = new Map<string, { sub: number; dr: number; text: string }[]>();
+      const creates: Array<{ col: number; items: Array<number | string> }> = [];
+      for (let j = 0; j < width; j++) {
+        const c = c0 + j;
+        if (!at(c, r0)) {
+          // Empty target: the pasted column becomes a new variable whose data starts on the pasted row.
+          creates.push({ col: c, items: block.map((row) => parseEntry(row[j] ?? '')) });
+          continue;
+        }
+        for (let i = 0; i < block.length; i++) {
+          const info = at(c, r0 + i);
+          const cellText = block[i][j];
+          if (!info || info.kind !== 'data' || cellText === undefined || cellText === '') continue;
+          writes.set(info.column.nodeId, [...(writes.get(info.column.nodeId) ?? []), { sub: info.column.sub, dr: info.dr, text: cellText }]);
+        }
+      }
+      store.transaction(() => {
+        const formulas = new Map<string, string>();
+        for (const [nodeId, list] of writes) {
+          const own = nodeColumns(nodeId);
+          const minSub = Math.min(...list.map((item) => item.sub)), maxSub = Math.max(...list.map((item) => item.sub));
+          const minDr = Math.min(...list.map((item) => item.dr)), maxDr = Math.max(...list.map((item) => item.dr));
+          const grid = Array.from({ length: maxDr - minDr + 1 }, () => Array<string>(maxSub - minSub + 1).fill(''));
+          for (const item of list) grid[item.dr - minDr][item.sub - minSub] = item.text;
+          for (const [id, formula] of writeBlock(own, minSub, minDr, grid)) formulas.set(id, formula);
+        }
+        if (formulas.size) applyFormulas(formulas);
+        for (const create of creates) {
+          const used = usedNames();
+          const name = sanitizeName('v', used, 'v');
+          const headerRow = Math.max(0, r0 - 1);
+          const lead = Math.max(0, r0 - headerRow - 1);
+          const items = [...Array(lead).fill(0), ...create.items];
+          createVariables([`${name} = ${JSON.stringify(items.length === 1 ? items[0] : items)}`]);
+          pinTo(name, create.col, headerRow);
+        }
+      });
+      setSel({ col: c0, row: r0, col2: c0 + width - 1, row2: r0 + block.length - 1 });
+    } catch (error) { fail(error); }
+  };
+
+  const startBlockResize = (event: PointerEvent, nodeId: string) => {
+    event.stopPropagation();
+    event.preventDefault();
+    const block = blockOf(nodeId);
+    const first = columns.find((item) => item.nodeId === nodeId)!;
+    const plan = (e: PointerEvent) => {
+      const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('td[data-c]') as HTMLElement | null;
+      if (!target) return resize.peek();
+      const rows = Math.max(1, Number(target.dataset.r) - block.row);
+      const cols = Math.max(1, Number(target.dataset.c) - block.col + 1);
+      const rect = { col: block.col, row: block.row, span: cols, height: 1 + rows };
+      const valid = rows <= 2000 && cols <= 100 && allBlocks().every((other) => other.nodeId === nodeId || !rectsOverlap(rect, other));
+      return { nodeId, rows, cols, valid };
+    };
+    const move = (e: PointerEvent) => { resize.value = plan(e); };
+    const up = (e: PointerEvent) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      const result = plan(e);
+      resize.value = null;
+      if (!result) return;
+      if (!result.valid) { onError('There is not enough room: the new size overlaps another variable'); return; }
+      if (result.rows === Math.max(1, first.rowCount) && result.cols === block.span) return;
+      try { store.setCellFormula(nodeId, first.cellId, resizeLiteral(first.cell.value, result.rows, result.cols)); } catch (error) { fail(error); }
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  };
+  const resizing = useRef<{ col: number; startX: number; startWidth: number } | null>(null);
+  const startColumnResize = (event: PointerEvent, col: number) => {
+    event.stopPropagation();
+    event.preventDefault();
+    const th = (event.currentTarget as HTMLElement).parentElement as HTMLElement;
+    resizing.current = { col, startX: event.clientX, startWidth: th.getBoundingClientRect().width };
+    const move = (e: PointerEvent) => {
+      const state = resizing.current;
+      if (!state) return;
+      const width = Math.max(40, Math.min(800, Math.round(state.startWidth + e.clientX - state.startX)));
+      const target = wrapRef.current?.querySelectorAll('colgroup col')[state.col + 1] as HTMLElement | undefined;
+      if (target) target.style.width = `${width}px`;
+    };
+    const up = (e: PointerEvent) => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      const state = resizing.current;
+      resizing.current = null;
+      if (!state) return;
+      const width = Math.max(40, Math.min(800, Math.round(state.startWidth + e.clientX - state.startX)));
+      if (Math.abs(e.clientX - state.startX) > 1) decorate((_, widths) => { widths[String(state.col)] = width; });
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+  };
+  const decorate = (change: Parameters<WorkspaceStore['updateDecoration']>[0]) => {
+    try { store.updateDecoration(change); } catch (error) { fail(error); }
+  };
+  const selectedRect = (): GridRange => ({ x: left, y: top, width: right - left + 1, height: bottom - top + 1 });
+  const columnWidths = store.workspace.value.columnWidths ?? {};
+  const cellFormats = store.workspace.value.cellFormats ?? {};
+
+  actions.current = {
+    selectedRange: selectedRect,
+    activeFormat: () => cellFormats[cellKey(active.col, active.row)] ?? {},
+    format: (patch, border, clear) => decorate((formats) => formatSelection(formats, [selectedRect()], patch, border, clear)),
+    tableStyle: (style) => decorate((formats) => formatTableSelection(formats, [selectedRect()], style)),
+    copy: () => { void navigator.clipboard?.writeText(selectionTsv()); },
+    cut: () => { void navigator.clipboard?.writeText(selectionTsv()); clearSelection(); },
+    paste: async () => { try { pasteText(await navigator.clipboard.readText()); } catch (error) { fail(error); } },
+    clear: clearSelection,
+    selectedNodeId: () => at(sel.peek().col, sel.peek().row)?.column.nodeId ?? null,
+    selectedNodeIds: selectedNodeIdList,
+  };
+
+  // ---- dragging a variable block to a new spot ----
+  const blockOf = (nodeId: string) => {
+    const own = columns.filter((item) => item.nodeId === nodeId);
+    const first = own[0];
+    return { nodeId, col: first.gridCol, row: first.gridRow, span: own.length, height: 1 + Math.max(1, first.rowCount) };
+  };
+  const rectsOverlap = (a: { col: number; row: number; span: number; height: number }, b: { col: number; row: number; span: number; height: number }) =>
+    a.col < b.col + b.span && a.col + a.span > b.col && a.row < b.row + b.height && a.row + a.height > b.row;
+  const allBlocks = () => [...new Set(columns.map((item) => item.nodeId))].map(blockOf);
+
+  /** Where a drag would land: a plain move (one or several variables) or a swap when dropped on another name. */
+  const planMove = (nodeId: string, set: string[], targetCol: number, targetRow: number, grabCol: number, grabRow: number): MoveGhost => {
+    const dragged = blockOf(nodeId);
+    const hit = at(targetCol, targetRow);
+    if (set.length === 1 && hit?.kind === 'name' && hit.column.nodeId !== nodeId) {
+      const other = blockOf(hit.column.nodeId);
+      const a = { ...dragged, col: other.col, row: other.row };
+      const b = { ...other, col: dragged.col, row: dragged.row };
+      const rest = allBlocks().filter((block) => block.nodeId !== nodeId && block.nodeId !== other.nodeId);
+      const valid = !rectsOverlap(a, b) && rest.every((block) => !rectsOverlap(a, block) && !rectsOverlap(b, block));
+      return { nodeId, col: other.col, row: other.row, valid, swapWith: other.nodeId, set, dc: other.col - dragged.col, dr: other.row - dragged.row, reason: valid ? undefined : 'These two variables do not fit if their places are swapped' };
+    }
+    const dc = targetCol - grabCol, dr = targetRow - grabRow;
+    const moved = set.map((id) => { const block = blockOf(id); return { ...block, col: block.col + dc, row: block.row + dr }; });
+    const others = allBlocks().filter((block) => !set.includes(block.nodeId));
+    const valid = moved.every((block) => block.col >= 0 && block.row >= 0 && others.every((other) => !rectsOverlap(block, other)));
+    const me = moved.find((block) => block.nodeId === nodeId)!;
+    return { nodeId, col: me.col, row: me.row, valid, set, dc, dr, reason: valid ? undefined : 'That spot overlaps another variable' };
+  };
+
+  const blockCellList = (nodeId: string) => {
+    const block = blockOf(nodeId);
+    const cellsOut: Array<{ col: number; row: number }> = [];
+    for (let r = 0; r < block.height; r++) for (let c = 0; c < block.span; c++) cellsOut.push({ col: block.col + c, row: block.row + r });
+    return cellsOut;
+  };
+
+
+  useEffect(() => {
+    const cellAt = (event: PointerEvent) => {
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('td[data-c]') as HTMLElement | null;
+      return target ? { c: Number(target.dataset.c), r: Number(target.dataset.r) } : null;
+    };
+    const onMove = (event: PointerEvent) => {
+      const move = moveRef.current;
+      if (!move) return;
+      if (!move.active && Math.hypot(event.clientX - move.x, event.clientY - move.y) < 6) return;
+      if (!move.active) { move.active = true; dragging.current = false; }
+      const target = cellAt(event);
+      const column = columns.find((item) => item.nodeId === move.nodeId);
+      if (!target || !column) return;
+      const plan = planMove(move.nodeId, move.set, target.c, target.r, move.grabCol, move.grabRow);
+      ghost.value = plan;
+    };
+    const onUp = () => {
+      dragging.current = false;
+      const move = moveRef.current;
+      moveRef.current = null;
+      const g = ghost.peek();
+      ghost.value = null;
+      if (!move?.active || !g) return;
+      if (!g.valid) { onError(g.reason ?? 'That spot overlaps another variable'); return; }
+      try {
+        store.transaction(() => {
+          const moves = g.swapWith
+            ? [{ id: g.nodeId, dc: g.dc, dr: g.dr }, { id: g.swapWith, dc: -g.dc, dr: -g.dr }]
+            : g.set.map((id) => ({ id, dc: g.dc, dr: g.dr }));
+          const before = new Map(moves.map(({ id }) => [id, blockOf(id)]));
+          const cellMoves = moves.map(({ id, dc, dr }) => ({ cells: blockCellList(id), colDelta: dc, rowDelta: dr }));
+          for (const { id, dc, dr } of moves) {
+            const block = before.get(id)!;
+            store.setVariableFormat([id], { Column: block.col + dc + 1, Row: block.row + dr + 1 });
+          }
+          if (Object.keys(store.workspace.value.cellFormats ?? {}).length) store.updateDecoration((formats) => moveCellFormats(formats, cellMoves));
+        });
+        sel.value = { col: g.col, row: g.row, col2: g.col, row2: g.row };
+      } catch (error) { fail(error); }
+    };
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    return () => { document.removeEventListener('pointermove', onMove); document.removeEventListener('pointerup', onUp); };
+  });
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (editing.value) return;
+    if ((event.target as HTMLElement).closest('.sheet-formula-bar')) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const extend = event.shiftKey;
+    const anchor = extend ? { col: current.col2, row: current.row2 } : active;
+    const jump = (dc: number, dr: number) => {
+      event.preventDefault();
+      if (extend) moveTo(anchor.col + dc, anchor.row + dr, true);
+      else moveTo(active.col + dc, active.row + dr);
+    };
+    const column = activeColumn;
+    switch (event.key) {
+      case 'ArrowDown': if (mod && column) { event.preventDefault(); moveTo(active.col, column.gridRow + Math.max(1, column.rowCount), extend); } else jump(0, 1); return;
+      case 'ArrowUp': if (mod && column) { event.preventDefault(); moveTo(active.col, column.gridRow, extend); } else jump(0, -1); return;
+      case 'ArrowRight': if (mod) { event.preventDefault(); moveTo(usedCols - 1, active.row, extend); } else jump(1, 0); return;
+      case 'ArrowLeft': if (mod) { event.preventDefault(); moveTo(0, active.row, extend); } else jump(-1, 0); return;
+      case 'Tab': event.preventDefault(); moveTo(active.col + (event.shiftKey ? -1 : 1), active.row); return;
+      case 'Enter': event.preventDefault(); moveTo(active.col, active.row + (event.shiftKey ? -1 : 1)); return;
+      case 'Home': event.preventDefault(); moveTo(0, mod ? 0 : active.row, extend); return;
+      case 'End': event.preventDefault(); moveTo(usedCols - 1, active.row, extend); return;
+      case 'PageDown': event.preventDefault(); moveTo(active.col, active.row + 15, extend); return;
+      case 'PageUp': event.preventDefault(); moveTo(active.col, active.row - 15, extend); return;
+      case 'F2': event.preventDefault(); beginEdit(active.col, active.row); return;
+      case 'Delete': case 'Backspace': event.preventDefault(); clearSelection(); return;
+      case 'Escape': moveTo(active.col, active.row); return;
+      default:
+    }
+    const styleKey = mod ? event.key.toLowerCase() : '';
+    if (styleKey === 'b' || styleKey === 'i' || styleKey === 'u') {
+      event.preventDefault();
+      const now = cellFormats[cellKey(active.col, active.row)] ?? {};
+      const column = at(active.col, active.row)?.column;
+      const base = column?.format;
+      if (styleKey === 'b') actions.current?.format({ bold: !(now.bold ?? base?.FontWeight === 'bold') });
+      else if (styleKey === 'i') actions.current?.format({ italic: !(now.italic ?? base?.FontAngle === 'italic') });
+      else actions.current?.format({ underline: !(now.underline ?? base?.FontUnderline === true) });
+      return;
+    }
+    if (mod && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      setSel({ col: 0, row: 0, col2: Math.max(0, usedCols - 1), row2: Math.max(0, usedRows - 1) });
+      return;
+    }
+    if (!mod && !event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      beginEdit(active.col, active.row, event.key);
+    }
+  };
+
+  const fxText = fxDraft.value ?? (
+    !activeColumn || !activeInfo ? '' :
+      activeInfo.kind === 'name' || !activeColumn.literal ? (activeColumn.cell.formula ?? '') : activeInfo.ext ? '' : rawValue(activeColumn.values[activeInfo.dr])
+  );
+  const fxIsFormula = !!activeColumn && !!activeInfo && (activeInfo.kind === 'name' || !activeColumn.literal);
+  const boxText = boxDraft.value ?? (activeColumn && activeInfo
+    ? activeInfo.kind === 'name' ? activeColumn.name
+      : activeColumn.span > 1 ? `${activeColumn.name}(${activeInfo.dr + 1},${activeColumn.sub + 1})` : `${activeColumn.name}(${activeInfo.dr + 1})`
+    : `${columnLetter(active.col)}${active.row + 1}`);
+
+  const gotoBox = (text: string) => {
+    const t = text.trim();
+    // MATLAB-style: name, name(row) or name(row, column)
+    const indexed = /^([A-Za-z][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$/.exec(t);
+    const named = indexed ? indexed[1] : t;
+    const first = columns.find((column) => column.name === named && column.sub === 0);
+    if (first) {
+      moveTo(first.gridCol + (indexed?.[3] ? Number(indexed[3]) - 1 : 0), first.gridRow + (indexed ? Number(indexed[2]) : 0));
+      return;
+    }
+    const match = /^([A-Za-z]+)(\d*)$/.exec(t);
+    if (match) { moveTo(columnIndexFromLetters(match[1]), match[2] ? Number(match[2]) - 1 : 0); return; }
+    fail(new Error(`"${text}" is not a cell or variable`));
+  };
+
+  /** While a formula is being typed, clicking a variable inserts its symbol instead of moving the selection. */
+  const insertSymbol = (event: Event, name: string): boolean => {
+    const input = document.activeElement;
+    if (!(input instanceof HTMLInputElement)) return false;
+    const inCell = input.classList.contains('cell-editor');
+    const inBar = input.classList.contains('fx-input');
+    if (!inCell && !inBar) return false;
+    const formula = inCell ? input.value.trimStart().startsWith('=') : fxIsFormula || input.value.trimStart().startsWith('=');
+    if (!formula) return false;
+    event.preventDefault();
+    const from = input.selectionStart ?? input.value.length, to = input.selectionEnd ?? from;
+    const next = `${input.value.slice(0, from)}${name}${input.value.slice(to)}`;
+    if (inCell) { const edit = editing.peek(); if (edit) editing.value = { ...edit, text: next }; } else fxDraft.value = next;
+    const caret = from + name.length;
+    requestAnimationFrame(() => { input.focus(); input.setSelectionRange(caret, caret); });
+    return true;
+  };
+
+  const cellProps = (col: number, row: number, info?: CellInfo) => ({
+    onMouseDown: (event: MouseEvent) => {
+      if (info && !info.ext && insertSymbol(event, info.column.name)) event.stopPropagation();
+    },
+    onPointerDown: (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (info && !info.ext && (document.activeElement as HTMLElement | null)?.matches?.('.cell-editor, .fx-input')) {
+        const el = document.activeElement as HTMLInputElement;
+        const formula = el.classList.contains('cell-editor') ? el.value.trimStart().startsWith('=') : fxIsFormula || el.value.trimStart().startsWith('=');
+        if (formula) return;
+      }
+      if (editing.peek()) finishEdit('none');
+      dragging.current = true;
+      if (info?.kind === 'name' && !event.shiftKey) {
+        const picked = selectedNodeIdList();
+        const inSel = inSelection(col, row);
+        moveRef.current = { nodeId: info.column.nodeId, x: event.clientX, y: event.clientY, active: false, set: inSel && picked.length > 1 && picked.includes(info.column.nodeId) ? picked : [info.column.nodeId], grabCol: col, grabRow: row };
+      }
+      if (event.shiftKey) moveTo(col, row, true); else moveTo(col, row);
+      wrapRef.current?.focus();
+    },
+    onPointerEnter: () => { if (dragging.current && !editing.peek() && !moveRef.current?.active) moveTo(col, row, true); },
+    onDblClick: () => beginEdit(col, row),
+  });
+
+  const inSelection = (col: number, row: number) => col >= left && col <= right && row >= top && row <= bottom;
+
+  const ghostRects: Array<{ col: number; row: number; span: number; height: number }> = [];
+  const ghostValid = ghost.value?.valid ?? true;
+  if (ghost.value) {
+    const g = ghost.value;
+    const ids = g.swapWith ? [g.nodeId, g.swapWith] : g.set;
+    for (const id of ids) {
+      if (!columns.some((item) => item.nodeId === id)) continue;
+      const block = blockOf(id);
+      const sign = g.swapWith && id === g.swapWith ? -1 : 1;
+      ghostRects.push({ col: block.col + sign * g.dc, row: block.row + sign * g.dr, span: block.span, height: block.height });
+    }
+  }
+
+  const editor = (col: number, row: number, align: string) => {
+    const edit = editing.value;
+    if (!edit || edit.col !== col || edit.row !== row) return null;
+    return (
+      <SuggestInput
+        class={`cell-editor ${align}`}
+        wrapperClass="cell-editor-wrap"
+        value={edit.text}
+        formula={edit.text.trimStart().startsWith('=')}
+        inputRef={(element) => { if (element && document.activeElement !== element) { element.focus(); if (edit.typed) element.setSelectionRange(edit.text.length, edit.text.length); else element.select(); } }}
+        onValue={(text) => { editing.value = { ...edit, text }; }}
+        onPointerDown={(event) => event.stopPropagation()}
+        onBlur={() => { if (!cancelled.current && editing.peek()) finishEdit('none'); }}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Enter') { event.preventDefault(); finishEdit(event.shiftKey ? 'up' : 'down'); }
+          else if (event.key === 'Tab') { event.preventDefault(); finishEdit(event.shiftKey ? 'left' : 'right'); }
+          else if (event.key === 'Escape') { event.preventDefault(); finishEdit('none', false); }
+          else if (edit.typed && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+            event.preventDefault();
+            finishEdit({ ArrowDown: 'down', ArrowUp: 'up', ArrowLeft: 'left', ArrowRight: 'right' }[event.key] as 'down' | 'up' | 'left' | 'right');
+          }
+        }}
+      />
+    );
+  };
+
+  let hintCol = 0;
+  while (at(hintCol, 0)) hintCol++;
+
+  const rows = [];
+  for (let r = 0; r < rowCount; r++) {
+    const tds = [];
+    for (let c = 0; c < totalCols; c++) {
+      const info = at(c, r);
+      if (info?.kind === 'name' && info.column.sub > 0) continue;
+      const column = info?.column;
+      const isActive = active.col === c && active.row === r;
+      const classes = ['sheet-cell'];
+      let style: Record<string, unknown> = {};
+      let content: unknown = null;
+      let title: string | undefined;
+      let colSpan: number | undefined;
+      if (info?.kind === 'name' && column) {
+        classes.push('sheet-name');
+        if (selectedVar.value === column.nodeId) classes.push('var-selected');
+        colSpan = column.span;
+        title = `${column.name}${column.cell.formula ? ` = ${column.cell.formula}` : ''}${column.cell.error ? `\n${column.cell.error}` : ''}\nDrag to move`;
+        style = { textAlign: column.format?.HeaderAlignment ?? 'left' };
+        content = editor(c, r, 'left') ?? <span class="sheet-name-text" style={{ ...formatStyle(column.format), textAlign: undefined } as never}><i class="sheet-grip" aria-hidden="true">⠿</i>{!column.literal && <i class="fx-badge">ƒ</i>}{column.name}{column.format?.Unit && <i class="unit-badge">{column.format.Unit}</i>}</span>;
+        if (column.span > 1) classes.push('b-right');
+      } else if (info?.kind === 'data' && column) {
+        const value = info.ext ? undefined : column.values[info.dr];
+        const align = column.format?.HorizontalAlignment ?? (typeof value === 'number' ? 'right' : 'left');
+        const text = formatNumber(value, column.format);
+        const decimalAlign = column.format?.AlignDecimal && typeof value === 'number' && Number.isFinite(value);
+        classes.push(align, 'sheet-data');
+        if (!column.literal) classes.push('cell-computed');
+        if (column.cell.error) classes.push('cell-error');
+        if (!info.ext && info.dr === Math.max(1, column.rowCount) - 1) classes.push('b-bottom');
+        if (column.sub === column.span - 1 && !info.ext) classes.push('b-right');
+        if (column.sub === 0 && !info.ext) classes.push('b-left');
+        style = { ...(formatStyle(column.format) as Record<string, unknown>), textAlign: align };
+        title = column.cell.error && info.dr === 0 ? column.cell.error : undefined;
+        const dot = text.indexOf('.');
+        const lastRow = info.dr === Math.max(1, column.rowCount) - 1, lastCol = column.sub === column.span - 1;
+        const handle = column.literal && lastRow && lastCol && !info.ext ? <i class="sheet-resize" title="Drag to resize the variable" onPointerDown={(event) => startBlockResize(event, column.nodeId)} /> : null;
+        const body = decimalAlign ? <span class="da"><span class="da-int">{dot < 0 ? text : text.slice(0, dot)}</span><span class="da-frac">{dot < 0 ? '' : text.slice(dot)}</span></span> : text;
+        content = editor(c, r, align) ?? <>{body}{handle}</>;
+      } else {
+        content = editor(c, r, 'left') ?? (r === 0 && c === hintCol ? <span class="sheet-new-hint">＋ New variable</span> : null);
+        if (r === 0 && c === hintCol) classes.push('sheet-new');
+      }
+      if (info?.kind === 'name' && column) { classes.push('b-top'); if (column.sub === 0) classes.push('b-left'); classes.push('b-right'); }
+      const fmt = cellFormats[cellKey(c, r)];
+      if (fmt) {
+        const edges = fmt.borders;
+        const line = `1px ${fmt.borderStyle === 'double' ? 'double' : fmt.borderStyle ?? 'solid'} ${fmt.borderColor ?? '#202020'}`;
+        style = {
+          ...style,
+          ...(fmt.alignment ? { textAlign: fmt.alignment } : {}),
+          ...(fmt.textColor ? { color: fmt.textColor } : {}),
+          ...(fmt.fillColor ? { backgroundColor: fmt.fillColor } : {}),
+          ...(fmt.fontSize ? { fontSize: `${fmt.fontSize}px` } : {}),
+          ...(fmt.bold !== undefined ? { fontWeight: fmt.bold ? 700 : 400 } : {}),
+          ...(fmt.italic !== undefined ? { fontStyle: fmt.italic ? 'italic' : 'normal' } : {}),
+          ...(fmt.underline !== undefined ? { textDecoration: fmt.underline ? 'underline' : 'none' } : {}),
+          ...(edges ? { borderTop: edges.top ? line : '1px solid transparent', borderRight: edges.right ? line : '1px solid transparent', borderBottom: edges.bottom ? line : '1px solid transparent', borderLeft: edges.left ? line : '1px solid transparent' } : {}),
+        };
+        if (edges) classes.push('cell-bordered');
+      }
+      if (inSelection(c, r)) classes.push('cell-selected');
+      if (isActive) classes.push('cell-active');
+      if (resize.value) {
+        const rz = resize.value, block = blockOf(rz.nodeId);
+        const inNew = c >= block.col && c < block.col + rz.cols && r > block.row && r <= block.row + rz.rows;
+        const inOld = info?.kind === 'data' && !info.ext && info.column.nodeId === rz.nodeId;
+        if (inNew && !inOld) classes.push(rz.valid ? 'resize-new' : 'resize-bad');
+        else if (inOld && !inNew) classes.push('resize-lost');
+      }
+      if (ghostRects.some((g) => c >= g.col && c < g.col + g.span && r >= g.row && r < g.row + g.height)) classes.push(ghostValid ? 'move-ghost' : 'move-bad');
+      tds.push(
+        <td key={c} data-c={c} data-r={r} colSpan={colSpan} class={classes.join(' ')} style={style as never} title={title} {...cellProps(c, r, info)}>
+          {content as never}
+        </td>,
+      );
+    }
+    rows.push(<tr key={r}><th class={`sheet-rowhead ${active.row >= top && active.row <= bottom && r >= top && r <= bottom ? 'head-active' : ''}`} onPointerDown={() => { setSel({ col: 0, row: r, col2: totalCols - 1, row2: r }); wrapRef.current?.focus(); }}>{r + 1}</th>{tds}</tr>);
+  }
+
+  return (
+    <div class="sheet-view">
+      <div class="sheet-formula-bar">
+        <input
+          class="name-box"
+          aria-label="Name box"
+          value={boxText}
+          onFocus={(event) => { boxDraft.value = event.currentTarget.value; event.currentTarget.select(); }}
+          onInput={(event) => { boxDraft.value = event.currentTarget.value; }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') { event.preventDefault(); gotoBox(boxDraft.value ?? ''); boxDraft.value = null; wrapRef.current?.focus(); }
+            if (event.key === 'Escape') { boxDraft.value = null; wrapRef.current?.focus(); }
+          }}
+          onBlur={() => { boxDraft.value = null; }}
+        />
+        <span class="fx-label" title={activeColumn?.name ?? ''}>ƒx</span>
+        <SuggestInput
+          class="fx-input"
+          wrapperClass="fx-wrap"
+          aria-label="Formula bar"
+          placeholder={activeColumn ? '' : 'Select a variable, or type into any empty cell to add one'}
+          value={fxText}
+          formula={fxIsFormula || fxText.trimStart().startsWith('=')}
+          disabled={!activeColumn}
+          onFocus={() => { fxDraft.value = fxText; }}
+          onValue={(text) => { fxDraft.value = text; }}
+          onBlur={() => { fxDraft.value = null; }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              const text = fxDraft.value ?? '';
+              fxDraft.value = null;
+              commit(active.col, active.row, fxIsFormula && !isFormulaEntry(text) ? `=${text}` : text);
+              wrapRef.current?.focus();
+            } else if (event.key === 'Escape') { fxDraft.value = null; wrapRef.current?.focus(); }
+          }}
+        />
+        {activeColumn && <span class="fx-hint">{fxIsFormula ? 'formula for whole variable' : 'value'}</span>}
+      </div>
+      <div
+        class="sheet-wrap"
+        ref={wrapRef}
+        tabIndex={0}
+        onKeyDown={onKeyDown}
+        onDragOver={(event) => { if (onCsv && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
+        onDrop={(event) => { const file = event.dataTransfer?.files?.[0]; if (onCsv && file && /\.csv$/i.test(file.name)) { event.preventDefault(); onCsv(file); } }}
+        onCopy={(event) => { if (editing.peek()) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); }}
+        onCut={(event) => { if (editing.peek()) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); clearSelection(); }}
+        onPaste={(event) => { if (editing.peek()) return; event.preventDefault(); pasteText(event.clipboardData?.getData('text/plain') ?? ''); }}
+      >
+        <table class="sheet sheet-free" style={{ minWidth: `${ROW_HEAD + totalCols * 64}px` }}>
+          <colgroup><col style={{ width: `${ROW_HEAD}px` }} />{Array.from({ length: totalCols }, (_, c) => <col key={c} style={columnWidths[String(c)] ? { width: `${columnWidths[String(c)]}px` } : undefined} />)}</colgroup>
+          <thead>
+            <tr class="sheet-letters">
+              <th class="sheet-corner" onPointerDown={() => setSel({ col: 0, row: 0, col2: Math.max(0, usedCols - 1), row2: Math.max(0, usedRows - 1) })} />
+              {Array.from({ length: totalCols }, (_, c) => (
+                <th key={c} class={`sheet-letter ${c >= left && c <= right ? 'head-active' : ''}`} onPointerDown={() => { setSel({ col: c, row: 0, col2: c, row2: rowCount - 1 }); wrapRef.current?.focus(); }}>{columnLetter(c)}<i class="col-resize" title="Drag to change the column width" onPointerDown={(event) => startColumnResize(event, c)} onDblClick={(event) => { event.stopPropagation(); decorate((_, widths) => { delete widths[String(c)]; }); }} /></th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{rows}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,2200 @@
+import { useEffect, useRef } from 'preact/hooks';
+import { useSignal } from '@preact/signals';
+import { WorkspaceStore } from '../core';
+import { appendCalculatorExpression } from '../core/calculator';
+import { cellRowHeight, editLiteralValue, isLiteralCell, valueRows } from '../core/grid';
+import { loadPreferences, savePreferences, type Preferences } from '../prefs';
+import { readAngleMode, writeAngleMode } from '../core/calculator';
+import type { AngleMode } from '../core/angles';
+import type { CellModel, GraphNode, Point, PortRef, VariableFormat, Workspace } from '../core/model';
+import { GraphPanel, GraphView } from './GraphPanel';
+import { FunctionMenu, Icon, RibbonButton, RibbonColor, RibbonGroup, RibbonSelect, RibbonTabs, type RibbonTab } from './Ribbon';
+import { HomeView } from './HomeView';
+import { startupWorkspace } from '../desktop';
+import { type Template } from '../core/templates';
+import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, rememberFile, writeRecentFiles, type RecentFile } from '../recentFiles';
+import { SheetView, sheetSelection, type SheetActions } from './SheetView';
+import { TABLE_STYLES, type TableStyle } from '../core/cellFormat';
+import { csvToDefinitions, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
+import { FUNCTION_HELP, mathFunctionHelp } from '../core/spreadsheetFunctions';
+import { calculatorToWorkspace, renameSymbolInLines } from '../core/calculator';
+
+const CELL_WIDTH = 62;
+const CELL_HEIGHT = 24;
+const MIN_NODE_WIDTH = 150;
+const PORT_GUTTER = 12;
+const FONT_SIZES = ['8', '9', '10', '11', '12', '14', '16', '18', '24', '36'];
+
+type PaneId = 'home' | 'text' | 'nodes' | 'sheet' | 'graph' | 'help' | 'prefs';
+// Panes that exist only while open (like the graph editor); they get a close button on the bar.
+const TRANSIENT: PaneId[] = ['graph', 'help', 'prefs'];
+const PANE_KEY = 'sailway:panes';
+const PANE_LABELS: Record<PaneId, string> = { home: 'Home', text: 'Text', nodes: 'Nodes', sheet: 'Sheet', graph: 'Graph', help: 'Help', prefs: 'Preferences' };
+const PANE_ICONS: Record<PaneId, string> = { home: 'home', text: 'text', nodes: 'nodes', sheet: 'sheet', graph: 'chart', help: 'help', prefs: 'gear' };
+interface PaneState { order: PaneId[]; selected: PaneId[]; pinned: PaneId[] }
+function loadPanes(): PaneState {
+  const startOnHome = loadPreferences().startOnHome;
+  const fallback: PaneState = { order: ['home', 'text', 'nodes', 'sheet', 'graph', 'help', 'prefs'], selected: startOnHome ? ['home'] : ['nodes', 'sheet'], pinned: [] };
+  try {
+    const raw = JSON.parse(localStorage.getItem(PANE_KEY) ?? 'null') as Partial<PaneState> | null;
+    const valid = (list: unknown): PaneId[] => Array.isArray(list) ? list.filter((id): id is PaneId => id in PANE_LABELS) : [];
+    if (!raw) return fallback;
+    const order = valid(raw.order);
+    for (const id of fallback.order) if (!order.includes(id)) order.unshift(id);
+    // Home is the page the app opens to (unless turned off in Preferences); pinned panes stay where they were.
+    const selected = startOnHome ? ['home' as PaneId] : valid(raw.selected).filter((id) => !TRANSIENT.includes(id));
+    return { order, selected, pinned: valid(raw.pinned).filter((id) => !TRANSIENT.includes(id)) };
+  } catch { return fallback; }
+}
+const initialPanes = loadPanes();
+const WEIGHT_KEY = 'sailway:pane-weights';
+const DEFAULT_WEIGHTS: Record<string, number> = { home: 1, text: 1, nodes: 1.3, sheet: 1, graph: 0.8, help: 1, prefs: 0.7 };
+const PANE_SELECTORS: Record<PaneId, string> = { home: '.home-pane', text: '.text-panel', nodes: '.canvas-stage', sheet: '.sheet-pane', graph: '.graph-pane', help: '.help-pane', prefs: '.prefs-pane' };
+const MIN_PANE_WIDTH = 140;
+function loadWeights(): Record<string, number> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WEIGHT_KEY) ?? 'null') as Record<string, number> | null;
+    if (raw && Object.values(raw).every((value) => Number.isFinite(value) && value > 0)) return { ...DEFAULT_WEIGHTS, ...raw };
+  } catch { /* use defaults */ }
+  return { ...DEFAULT_WEIGHTS };
+}
+
+const DRAFT_KEY = 'sailway:draft';
+const APP_VERSION = __APP_VERSION__;
+
+declare global {
+  interface Window {
+    showSaveFilePicker?: (options: {
+      suggestedName: string;
+      types: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<FileSystemFileHandle>;
+    showOpenFilePicker?: (options: {
+      multiple: boolean;
+      types: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<FileSystemFileHandle[]>;
+  }
+}
+
+function typingGroup(event: Event, prefix: string): string | undefined {
+  if (!(event instanceof InputEvent)) return undefined;
+  return ['insertText', 'deleteContentBackward', 'deleteContentForward'].includes(event.inputType)
+    ? `${prefix}:${event.inputType}` : undefined;
+}
+
+interface Viewport {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+interface DragState {
+  nodeId: string;
+  pointerX: number;
+  pointerY: number;
+  start: Point;
+  members: Array<{ nodeId: string; start: Point }>;
+  element: HTMLElement;
+  elementStart: Point;
+  /** World-space offset accumulated while auto-panning at the canvas edge. */
+  extra: Point;
+}
+
+interface PanState {
+  pointerX: number;
+  pointerY: number;
+  start: Viewport;
+}
+
+interface ResizeState {
+  nodeId: string;
+  cellId: string;
+  pointerX: number;
+  pointerY: number;
+  rows: number;
+  cols: number;
+  value: unknown;
+  axis: 'x' | 'y' | 'xy';
+  cellW: number;
+}
+
+interface WireDraft {
+  port: PortRef;
+  direction: 'input' | 'output';
+  point: Point;
+}
+
+interface SnapResult {
+  position: Point;
+  targetId: string;
+}
+
+const initialViewport: Viewport = { x: 90, y: 80, scale: 0.9 };
+const inputColors = ['#FF9E86', '#FBC271', '#FBF071', '#FF86B4', '#FFD586'];
+const outputColors = ['#86FFE3', '#86D6FF', '#B486FF', '#869EFF', '#A8FF86'];
+
+interface VisualNode {
+  id: string;
+  members: GraphNode[];
+  position: Point;
+  width: number;
+  height: number;
+  inputs: Array<{ node: GraphNode; cell: CellModel }>;
+  outputs: Array<{ node: GraphNode; cell: CellModel }>;
+  collapsed: boolean;
+}
+
+function visualNodes(workspace: Workspace, overrides?: ReadonlyMap<string, Point>): VisualNode[] {
+  const seen = new Set<string>();
+  const result: VisualNode[] = [];
+  for (const node of workspace.nodes) {
+    if (seen.has(node.id)) continue;
+    const ids = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
+    const members = ids.flatMap((id) => {
+      const member = workspace.nodes.find((candidate) => candidate.id === id);
+      return member ? [member] : [];
+    });
+    if (!members.length) continue;
+    members.forEach((member) => seen.add(member.id));
+    const memberIds = new Set(members.map((member) => member.id));
+    const positions = members.map((member) => overrides?.get(member.id) ?? member.position);
+    const inputs = members.flatMap((member) => member.inputs
+      .filter((cell) => !workspace.wires.some((wire) => wire.to.nodeId === member.id && wire.to.cellId === cell.id && memberIds.has(wire.from.nodeId)))
+      .map((cell) => ({ node: member, cell })));
+    const outputs = members.flatMap((member) => member.outputs.map((cell) => ({ node: member, cell })));
+    const collapsed = members.every((member) => member.format?.Collapsed === true);
+    const contentWidth = collapsed ? 0 : Math.max(0, ...members.flatMap((member) => member.outputs.map((cell) => Math.max(1, ...valueRows(cell.value).map((row) => row.length)) * CELL_WIDTH + 2)));
+    const owner = workspace.groups.find((item) => item.id === node.groupId);
+    const heading = owner?.name ?? owner?.calculatorAlias ?? node.calculatorCommand?.name ?? node.calculatorCommand?.alias ?? node.title;
+    // Header chrome (grip, collapse, delete, padding) plus the name, so the title always fits.
+    const titleWidth = Math.ceil(heading.length * 7.8) + 112;
+    result.push({
+      collapsed,
+      id: node.groupId ?? node.id,
+      members,
+      position: { x: Math.min(...positions.map((point) => point.x)), y: Math.min(...positions.map((point) => point.y)) },
+      width: Math.max(titleWidth, members.length === 1 ? Math.max(contentWidth + 2 * PORT_GUTTER, MIN_NODE_WIDTH) : members.reduce((sum, member) => sum + member.size.width, 0)),
+      height: collapsed ? Math.max(53 + Math.max(inputs.length, outputs.length) * 19 + 10, 122) : Math.max(53 + Math.max(inputs.length, outputs.length) * 19 + 10, ...members.map((member) => member.size.height)),
+      inputs,
+      outputs,
+    });
+  }
+  return result;
+}
+
+function portPoint(nodes: VisualNode[], ref: PortRef, direction: 'input' | 'output'): Point | null {
+  const visual = nodes.find((node) => node.members.some((member) => member.id === ref.nodeId));
+  if (!visual) return null;
+  const ports = direction === 'input' ? visual.inputs : visual.outputs;
+  const index = ports.findIndex(({ node, cell }) => node.id === ref.nodeId && cell.id === ref.cellId);
+  if (index < 0) return null;
+  return {
+    x: direction === 'input' ? visual.position.x + PORT_GUTTER / 2 : visual.position.x + visual.width - PORT_GUTTER / 2,
+    y: visual.position.y + 60 + index * 19,
+  };
+}
+
+function portColor(visual: VisualNode, ref: PortRef, direction: 'input' | 'output'): string {
+  const ports = direction === 'input' ? visual.inputs : visual.outputs;
+  const index = ports.findIndex(({ node, cell }) => node.id === ref.nodeId && cell.id === ref.cellId);
+  if (index >= 0) {
+    const owner = ports[index].node;
+    if (owner.inputs.length === 1 && owner.inputs[0].id === 'arg-self' && owner.parameters === undefined) {
+      const independent = (node: GraphNode) => node.inputs.length === 1 && node.inputs[0].id === 'arg-self' && node.parameters === undefined;
+      const used = new Set(visual.outputs.flatMap(({ node }, i) => independent(node) ? [] : [outputColors[i % outputColors.length]]));
+      for (const [inputIndex, port] of visual.inputs.entries()) {
+        if (!independent(port.node)) {
+          used.add(inputColors[inputIndex % inputColors.length]);
+          continue;
+        }
+        const color = inputColors.find((candidate) => !used.has(candidate))
+          ?? outputColors.find((candidate) => !used.has(candidate))
+          ?? inputColors[inputIndex % inputColors.length];
+        if (port.node.id === owner.id) return color;
+        used.add(color);
+      }
+    }
+  }
+  const colors = direction === 'input' ? inputColors : outputColors;
+  return colors[Math.max(0, index) % colors.length];
+}
+
+function updateWireGeometry(stage: HTMLElement | null, workspace: Workspace, nodes: VisualNode[]) {
+  const paths = new Map(Array.from(stage?.querySelectorAll<SVGPathElement>('[data-wire-id]') ?? [])
+    .map((element) => [element.dataset.wireId, element]));
+  const gradients = new Map(Array.from(stage?.querySelectorAll<SVGLinearGradientElement>('[data-wire-gradient]') ?? [])
+    .map((element) => [element.dataset.wireGradient, element]));
+  for (const wire of workspace.wires) {
+    const from = portPoint(nodes, wire.from, 'output');
+    const to = portPoint(nodes, wire.to, 'input');
+    const path = paths.get(wire.id);
+    const gradient = gradients.get(wire.id);
+    if (path) path.setAttribute('d', wirePath(from, to));
+    if (gradient && from && to) {
+      gradient.setAttribute('x1', String(from.x));
+      gradient.setAttribute('y1', String(from.y));
+      gradient.setAttribute('x2', String(to.x));
+      gradient.setAttribute('y2', String(to.y));
+    }
+  }
+}
+
+function EditableName({ value, kind, color, onSave, dragThrough }: {
+  dragThrough?: boolean;
+  value: string;
+  kind: string;
+  color?: string;
+  onSave: (name: string) => boolean;
+}) {
+  const editing = useSignal(false);
+  const draft = useSignal(value);
+  const cancelled = useRef(false);
+  const down = useRef<{ x: number; y: number } | null>(null);
+  const finish = () => {
+    if (cancelled.current) { cancelled.current = false; editing.value = false; return; }
+    if (draft.value === value || onSave(draft.value)) editing.value = false;
+  };
+  return editing.value ? (
+    <input
+      class="name-input"
+      aria-label={`${kind} name`}
+      value={draft.value}
+      autoFocus
+      onPointerDown={(event) => event.stopPropagation()}
+      onInput={(event) => { draft.value = event.currentTarget.value; }}
+      onBlur={finish}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') { event.preventDefault(); finish(); }
+        if (event.key === 'Escape') { event.preventDefault(); cancelled.current = true; editing.value = false; }
+      }}
+    />
+  ) : (
+    <button
+      class={`editable-name ${color ? 'variable-name' : ''}`}
+      style={color ? { color } : undefined}
+      aria-label={`Edit ${kind} name: ${value}`}
+      title={`Edit ${kind} name`}
+      onPointerDown={(event) => { if (dragThrough) down.current = { x: event.clientX, y: event.clientY }; else event.stopPropagation(); }}
+      onClick={(event) => {
+        if (dragThrough && down.current && Math.hypot(event.clientX - down.current.x, event.clientY - down.current.y) > 4) { down.current = null; return; }
+        cancelled.current = false; draft.value = value; editing.value = true;
+      }}
+    >{value}</button>
+  );
+}
+
+function cellValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return `[${value.map(cellValue).join(', ')}]`;
+  if (typeof value === 'object' && 'toString' in value) return String(value);
+  return String(value);
+}
+
+type ResizeAxis = 'x' | 'y' | 'xy';
+
+function ValueGrid({ value, onEdit, format, collapsed, onExpand, preview, resizable, onResizeStart }: {
+  value: unknown;
+  onEdit?: (row: number, column: number, input: string) => void;
+  format?: VariableFormat;
+  collapsed?: boolean;
+  onExpand?: () => void;
+  preview?: { rows: number; cols: number; cellW: number } | null;
+  resizable?: boolean;
+  onResizeStart?: (axis: ResizeAxis, event: PointerEvent, grid: HTMLElement | null) => void;
+}) {
+  const wrap = useRef<HTMLDivElement | null>(null);
+  const rows = valueRows(value);
+  if (rows.length === 1 && rows[0].length === 1 && rows[0][0] === undefined) return null;
+  const style = formatStyle(format) as Record<string, string | number>;
+  const baseCols = Math.max(1, ...rows.map((row) => row.length));
+  if (collapsed) {
+    return <button class="collapsed-summary" title="Expand" onPointerDown={(event) => event.stopPropagation()} onClick={onExpand}>▸ {rows.length}×{baseCols} values</button>;
+  }
+  const rowCount = preview ? Math.max(rows.length, preview.rows) : rows.length;
+  const colCount = preview ? Math.max(baseCols, preview.cols) : baseCols;
+  let removed = 0;
+  if (preview) rows.forEach((row, r) => row.forEach((item, c) => { if ((r >= preview.rows || c >= preview.cols) && item !== undefined && cellValue(item) !== '') removed++; }));
+  const changed = preview && (preview.rows !== rows.length || preview.cols !== baseCols);
+  return (
+    <div class={`value-wrap ${preview ? 'value-resizing' : ''}`} ref={wrap}>
+      <div class="value-grid" role="table" aria-label="Variable values">
+        {Array.from({ length: rowCount }, (_, rowIndex) => (
+          <div class="value-grid-row" role="row" key={rowIndex}>
+            {Array.from({ length: colCount }, (_, columnIndex) => {
+              const original = rowIndex < rows.length && columnIndex < baseCols;
+              const inside = !preview || (rowIndex < preview.rows && columnIndex < preview.cols);
+              const fixed = preview ? { flex: `0 0 ${preview.cellW}px`, width: preview.cellW } : {};
+              if (!original) return <span key={columnIndex} class={inside ? 'cell-new' : 'cell-void'} style={fixed} aria-hidden="true" />;
+              const item = rows[rowIndex][columnIndex];
+              const cls = inside ? '' : 'cell-lost';
+              return onEdit && !preview ? (
+                <input
+                  role="cell"
+                  aria-label={`Value row ${rowIndex + 1} column ${columnIndex + 1}`}
+                  key={`${columnIndex}-${cellValue(item)}`}
+                  style={style}
+                  defaultValue={cellValue(item)}
+                  onChange={(event) => onEdit(rowIndex, columnIndex, event.currentTarget.value)}
+                />
+              ) : <span role="cell" key={columnIndex} class={cls} style={{ ...style, ...fixed }} title={cellValue(item)}>{cellValue(item)}</span>;
+            })}
+          </div>
+        ))}
+      </div>
+      {resizable && !preview && onResizeStart && <>
+        <div class="value-handle handle-x" title="Drag to add or remove columns" onPointerDown={(event) => onResizeStart('x', event as PointerEvent, wrap.current)} />
+        <div class="value-handle handle-y" title="Drag to add or remove rows" onPointerDown={(event) => onResizeStart('y', event as PointerEvent, wrap.current)} />
+        <div class="value-handle handle-xy" title="Drag to add or remove rows and columns" onPointerDown={(event) => onResizeStart('xy', event as PointerEvent, wrap.current)} />
+      </>}
+      {preview && <div class={`resize-badge ${removed ? 'badge-warn' : ''}`}>
+        {rows.length} × {baseCols}{changed ? ` → ${preview.rows} × ${preview.cols}` : ''}
+        {removed > 0 ? ` · ${removed} value${removed === 1 ? '' : 's'} removed` : changed ? ' · new cells are 0' : ''}
+      </div>}
+    </div>
+  );
+}
+
+function FormulaInput({ cell, onEdit, onHistoryBreak }: { cell: CellModel; onEdit: (formula: string, inputType?: string) => void; onHistoryBreak: () => void }) {
+  const draft = useSignal<string | null>(null);
+  const submitted = useRef<string | null>(null);
+  useEffect(() => {
+    if (draft.peek() !== null && cell.formula !== submitted.current) {
+      draft.value = cell.formula ?? '';
+      submitted.current = cell.formula ?? '';
+    }
+  }, [cell.formula]);
+  return (
+    <input
+      class={`cell-formula ${cell.error ? 'cell-formula-invalid' : ''}`}
+      aria-label={`Output ${cell.name}`}
+      aria-invalid={Boolean(cell.error)}
+      title={cell.error || undefined}
+      value={draft.value ?? cell.formula ?? ''}
+      placeholder="value"
+      onFocus={(event) => { draft.value = event.currentTarget.value; submitted.current = event.currentTarget.value; }}
+      onInput={(event) => {
+        const formula = event.currentTarget.value;
+        draft.value = formula;
+        submitted.current = formula;
+        onEdit(formula, typingGroup(event, 'formula'));
+      }}
+      onBlur={() => { draft.value = null; onHistoryBreak(); }}
+      onPointerDown={onHistoryBreak}
+      onKeyDown={(event) => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) onHistoryBreak();
+      }}
+    />
+  );
+}
+
+function AppendRow({ store, node, cell }: { store: WorkspaceStore; node: GraphNode; cell: CellModel }) {
+  const error = useSignal('');
+  const isMultiColumn = valueRows(cell.value).some((row) => row.length > 1);
+  const append = (input: HTMLInputElement) => {
+    const expression = input.value;
+    if (!expression.trim()) return;
+    try {
+      store.appendCellValue(node.id, cell.id, expression);
+      input.value = '';
+      error.value = '';
+    } catch (reason) {
+      error.value = reason instanceof Error ? reason.message : String(reason);
+    }
+  };
+  return (
+    <div class="append-control">
+      <div class="append-row">
+        <span aria-hidden="true">＋</span>
+        <input
+          aria-label={`Append value to ${cell.name}`}
+          aria-invalid={Boolean(error.value)}
+          placeholder={isMultiColumn ? 'Full row: [4, 5]' : 'Value or row [4, 5]'}
+          title="Enter a scalar expression for a scalar or column vector. For a multi-column matrix, enter a complete row such as [4, 5] with the same number of columns."
+          onInput={() => { error.value = ''; }}
+          onChange={(event) => append(event.currentTarget)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              append(event.currentTarget);
+            }
+          }}
+        />
+      </div>
+      {error.value && <div class="append-error" role="alert">{error.value}</div>}
+    </div>
+  );
+}
+
+function wirePath(from: Point | null, to: Point | null): string {
+  if (!from || !to) return '';
+  const bend = Math.max(52, Math.abs(to.x - from.x) * 0.48);
+  return `M ${from.x} ${from.y} C ${from.x + bend} ${from.y}, ${to.x - bend} ${to.y}, ${to.x} ${to.y}`;
+}
+
+function findSnap(workspace: Workspace, nodeId: string, position: Point, ignoredNodeIds = new Set<string>()): SnapResult | null {
+  const node = workspace.nodes.find((item) => item.id === nodeId);
+  if (!node) return null;
+  const threshold = 26;
+  for (const other of workspace.nodes) {
+    if (ignoredNodeIds.has(other.id)) continue;
+    const verticalOverlap =
+      Math.min(position.y + node.size.height, other.position.y + other.size.height) -
+      Math.max(position.y, other.position.y);
+    const horizontalOverlap =
+      Math.min(position.x + node.size.width, other.position.x + other.size.width) -
+      Math.max(position.x, other.position.x);
+    if (verticalOverlap > 30 && Math.abs(position.x + node.size.width - other.position.x) < threshold) {
+      return { position: { x: other.position.x - node.size.width, y: position.y }, targetId: other.id };
+    }
+    if (verticalOverlap > 30 && Math.abs(position.x - other.position.x - other.size.width) < threshold) {
+      return { position: { x: other.position.x + other.size.width, y: position.y }, targetId: other.id };
+    }
+    if (horizontalOverlap > 30 && Math.abs(position.y + node.size.height - other.position.y) < threshold) {
+      return { position: { x: position.x, y: other.position.y - node.size.height }, targetId: other.id };
+    }
+    if (horizontalOverlap > 30 && Math.abs(position.y - other.position.y - other.size.height) < threshold) {
+      return { position: { x: position.x, y: other.position.y + other.size.height }, targetId: other.id };
+    }
+  }
+  return null;
+}
+
+function findDragSnap(workspace: Workspace, drag: DragState, delta: Point): SnapResult | null {
+  const movingIds = new Set(drag.members.map((member) => member.nodeId));
+  for (const member of drag.members) {
+    const position = { x: member.start.x + delta.x, y: member.start.y + delta.y };
+    const snap = findSnap(workspace, member.nodeId, position, movingIds);
+    if (snap) return {
+      targetId: snap.targetId,
+      position: { x: drag.start.x + delta.x + snap.position.x - position.x, y: drag.start.y + delta.y + snap.position.y - position.y },
+    };
+  }
+  return null;
+}
+
+/** Radians or degrees for this project; stored as an AngleMode(...) line at the top of the file. */
+function AngleChoice({ store, name, onError }: { store: WorkspaceStore; name: string; onError: (error: unknown) => void }) {
+  const mode = readAngleMode(store.text.value);
+  const choose = (next: AngleMode) => {
+    if (next === mode) return;
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before changing the angle unit');
+      if (!store.replaceFromText(writeAngleMode(store.text.value, next))) throw new Error(store.parseError.value ?? 'Could not change the angle unit');
+    } catch (error) { onError(error); }
+  };
+  return (
+    <div class="angle-choice" role="radiogroup" aria-label="Angle unit">
+      {([['radians', 'Radians'], ['degrees', 'Degrees']] as const).map(([value, label]) => (
+        <label key={value} class="check-row"><input type="radio" name={name} checked={mode === value} onChange={() => choose(value)} /> {label}</label>
+      ))}
+    </div>
+  );
+}
+
+
+function App() {
+  const storeRef = useRef<WorkspaceStore | null>(null);
+  if (!storeRef.current) {
+    storeRef.current = new WorkspaceStore({ nodes: [], wires: [], groups: [] });
+    let draft: string | null = null;
+    try { draft = window.localStorage.getItem(DRAFT_KEY); } catch { /* storage unavailable */ }
+    storeRef.current.replaceFromText(draft && draft.trim() ? draft : '\n');
+    storeRef.current.clearHistory();
+    // A restored draft counts as unsaved until the user saves it to a file.
+    storeRef.current.markSaved(draft && draft.trim() ? '\n' : undefined);
+  }
+  const store = storeRef.current;
+  const viewport = useSignal<Viewport>(initialViewport);
+  const wireDraft = useSignal<WireDraft | null>(null);
+  const snapPreview = useSignal<{ nodeId: string; position: Point; targetId: string } | null>(null);
+  const helpOpen = useSignal(false);
+  const ribbonTab = useSignal<RibbonTab>('Home');
+  const ribbonCollapsed = useSignal(false);
+  const paneOrder = useSignal<PaneId[]>(initialPanes.order);
+  const paneSelected = useSignal<PaneId[]>(initialPanes.selected);
+  const panePinned = useSignal<PaneId[]>(initialPanes.pinned);
+  const entryCollapsed = useSignal(localStorage.getItem('sailway:entry-collapsed') === '1');
+  const toggleEntry = () => { entryCollapsed.value = !entryCollapsed.value; localStorage.setItem('sailway:entry-collapsed', entryCollapsed.value ? '1' : '0'); };
+  const outputCollapsed = useSignal(false);
+  const dragPane = useRef<PaneId | null>(null);
+  const dropPane = useSignal<PaneId | null>(null);
+  const panning = useSignal(false);
+  const prefs = useSignal<Preferences>(loadPreferences());
+  const prefsOpen = useSignal(false);
+  const fnQuery = useSignal('');
+  const systemDark = useSignal(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!query) return;
+    const listener = (event: MediaQueryListEvent) => { systemDark.value = event.matches; };
+    query.addEventListener('change', listener);
+    return () => query.removeEventListener('change', listener);
+  }, []);
+  const darkTheme = { get value() { return prefs.value.theme === 'dark' || (prefs.value.theme === 'system' && systemDark.value); } };
+  const recents = useSignal<RecentFile[]>(readRecentFiles());
+  const pending = useSignal<{ run: () => void | Promise<void> } | null>(null);
+  const missing = useSignal<RecentFile | null>(null);
+  const deleteDialog = useSignal<string[] | null>(null);
+  const resizePreview = useSignal<{ nodeId: string; cellId: string; rows: number; cols: number; cellW: number } | null>(null);
+  const selectedVar = useSignal<string | null>(null);
+  const sheetActions = useRef<SheetActions | null>(null);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
+  const graphOpen = useSignal(false);
+  const isOpen = (id: PaneId) => id === 'graph' ? graphOpen.value : id === 'help' ? helpOpen.value : id === 'prefs' ? prefsOpen.value : true;
+  const setOpen = (id: PaneId, open: boolean) => { if (id === 'graph') graphOpen.value = open; else if (id === 'help') helpOpen.value = open; else if (id === 'prefs') prefsOpen.value = open; };
+  const visiblePanes = (): PaneId[] => {
+    const shown = paneOrder.value.filter((id) => (!TRANSIENT.includes(id) || isOpen(id)) && (paneSelected.value.includes(id) || panePinned.value.includes(id)));
+    const list: PaneId[] = shown.length ? shown : ['nodes'];
+    return list;
+  };
+  const isVisible = (id: PaneId) => visiblePanes().includes(id);
+  const showPane = (id: PaneId) => { if (!isVisible(id)) { paneSelected.value = [...paneSelected.value, id]; } };
+  const selectPane = (id: PaneId, additive: boolean) => {
+    if (additive) {
+      paneSelected.value = paneSelected.value.includes(id) ? paneSelected.value.filter((item) => item !== id) : [...paneSelected.value, id];
+    } else paneSelected.value = [id];
+  };
+  const togglePin = (id: PaneId) => { panePinned.value = panePinned.value.includes(id) ? panePinned.value.filter((item) => item !== id) : [...panePinned.value, id]; };
+  const openPane = (id: PaneId) => { setOpen(id, true); showPane(id); };
+  const closePane = (id: PaneId) => {
+    setOpen(id, false);
+    paneSelected.value = paneSelected.value.filter((item) => item !== id);
+    panePinned.value = panePinned.value.filter((item) => item !== id);
+  };
+  const leaveHome = () => { if (isVisible('home') && !panePinned.value.includes('home')) paneSelected.value = ['text']; };
+  const openGraph = () => openPane('graph');
+  const closeGraph = () => closePane('graph');
+  const movePane = (from: PaneId, to: PaneId) => {
+    if (from === to) return;
+    const next = paneOrder.value.filter((id) => id !== from);
+    next.splice(next.indexOf(to) + (paneOrder.value.indexOf(from) < paneOrder.value.indexOf(to) ? 1 : 0), 0, from);
+    paneOrder.value = next;
+  };
+  const paneProps = (id: PaneId) => ({ style: { order: paneOrder.value.indexOf(id) * 2, flex: `${paneWeights.value[id] ?? 1} 1 0` }, hiddenClass: isVisible(id) ? '' : 'view-hidden' });
+  const startDivider = (left: PaneId, right: PaneId, event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    const widths: Record<string, number> = {};
+    for (const id of visiblePanes()) widths[id] = shellRef.current?.querySelector(PANE_SELECTORS[id])?.getBoundingClientRect().width ?? 300;
+    paneWeights.value = { ...paneWeights.value, ...widths };
+    dividerState.current = { left, right, startX: event.clientX, l: widths[left], r: widths[right] };
+  };
+  const moveDivider = (event: PointerEvent) => {
+    const state = dividerState.current;
+    if (!state) return;
+    const total = state.l + state.r;
+    const left = Math.max(MIN_PANE_WIDTH, Math.min(total - MIN_PANE_WIDTH, state.l + event.clientX - state.startX));
+    paneWeights.value = { ...paneWeights.value, [state.left]: left, [state.right]: total - left };
+  };
+  const endDivider = () => {
+    if (!dividerState.current) return;
+    dividerState.current = null;
+    localStorage.setItem(WEIGHT_KEY, JSON.stringify(paneWeights.value));
+  };
+  useEffect(() => {
+    localStorage.setItem(PANE_KEY, JSON.stringify({ order: paneOrder.value, selected: paneSelected.value, pinned: panePinned.value }));
+  }, [paneOrder.value, paneSelected.value, panePinned.value]);
+  const operationError = useSignal('');
+  const saving = useSignal(false);
+  const notice = useSignal('');
+  useEffect(() => {
+    if (!notice.value) return;
+    const timer = window.setTimeout(() => { notice.value = ''; }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice.value]);
+  const files = useSignal(new Map<number, { name: string; handle: FileSystemFileHandle | null }>([[0, { name: 'workspace.sail', handle: null }]]));
+  const paneWeights = useSignal<Record<string, number>>(loadWeights());
+  const dividerState = useRef<{ left: PaneId; right: PaneId; startX: number; l: number; r: number } | null>(null);
+  const outputWidth = useSignal(140);
+  const shellWidth = useSignal(1000);
+  const editorWidth = useSignal(400);
+  const dragState = useRef<DragState | null>(null);
+  const panState = useRef<PanState | null>(null);
+  const resizeState = useRef<ResizeState | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLElement | null>(null);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
+  const equationRef = useRef<(HTMLElement & { value: string; getValue: (format: 'ascii-math') => string }) | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const draftsRef = useRef(new Map<HTMLInputElement, { value: string; text: string }>());
+
+  const isDraftInput = (input: HTMLInputElement) =>
+    !input.matches('.cell-formula, [type="file"], [type="checkbox"], [type="radio"]');
+  const hasDrafts = () => {
+    let changed = false;
+    for (const [input, draft] of draftsRef.current) {
+      if (!input.isConnected) {
+        draftsRef.current.delete(input);
+      } else if (input.value !== draft.value) {
+        changed = true;
+      } else if (document.activeElement !== input) {
+        draftsRef.current.delete(input);
+      }
+    }
+    return changed || Boolean(equationRef.current?.value.trim());
+  };
+  const clearDrafts = () => {
+    draftsRef.current.clear();
+    if (equationRef.current) equationRef.current.value = '';
+  };
+
+  useEffect(() => {
+    const onFocus = (event: FocusEvent) => {
+      const input = event.target;
+      if (input instanceof HTMLInputElement && isDraftInput(input) && !draftsRef.current.has(input)) {
+        draftsRef.current.set(input, { value: input.value, text: store.text.value });
+      }
+    };
+    const onInput = (event: Event) => {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement)) return;
+      const draft = draftsRef.current.get(input);
+      if (draft) draft.text = store.text.value;
+    };
+    const onCommit = (event: Event) => {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement)) return;
+      const draft = draftsRef.current.get(input);
+      if (draft && (input.value === draft.value || store.text.value !== draft.text)) {
+        draftsRef.current.delete(input);
+      }
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!store.hasUnsavedChanges && !hasDrafts()) return;
+      event.preventDefault();
+      event.returnValue = 'You have unsaved changes.';
+    };
+    document.addEventListener('focusin', onFocus);
+    document.addEventListener('input', onInput, true);
+    document.addEventListener('change', onCommit);
+    document.addEventListener('focusout', onCommit);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('focusin', onFocus);
+      document.removeEventListener('input', onInput, true);
+      document.removeEventListener('change', onCommit);
+      document.removeEventListener('focusout', onCommit);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, []);
+
+  const outputMax = () => Math.max(80, editorWidth.value - 43 - 100 - 8);
+  const clampOutput = (width: number) => Math.round(Math.max(80, Math.min(outputMax(), width)));
+
+  useEffect(() => {
+    const measure = () => {
+      if (shellRef.current) shellWidth.value = shellRef.current.clientWidth;
+      if (editorWrapRef.current?.clientWidth) editorWidth.value = editorWrapRef.current.clientWidth;
+      outputWidth.value = clampOutput(outputWidth.value);
+    };
+    const observer = new ResizeObserver(measure);
+    if (shellRef.current) observer.observe(shellRef.current);
+    if (editorWrapRef.current) observer.observe(editorWrapRef.current);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
+  }, []);
+
+  const rename = (kind: 'variable' | 'node', nodeId: string, name: string): boolean => {
+    try {
+      if (kind === 'variable') { store.setVariableName(nodeId, name); if (selectedVar.value === nodeId) selectedVar.value = `calc-${name.trim()}`; }
+      else store.setNodeName(nodeId, name);
+      operationError.value = '';
+      return true;
+    } catch (error) {
+      operationError.value = error instanceof Error ? error.message : String(error);
+      return false;
+    }
+  };
+
+  const placeInView = (name: string) => {
+    const stage = stageRef.current;
+    if (!stage || !isVisible('nodes')) return;
+    const ws = store.workspace.value;
+    const node = ws.nodes.find((candidate) => candidate.id === `calc-${name}`);
+    if (!node || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)) return;
+    const v = viewport.value, rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x0 = -v.x / v.scale, y0 = -v.y / v.scale, x1 = (rect.width - v.x) / v.scale, y1 = (rect.height - v.y) / v.scale;
+    const w = Number.isFinite(node.size.width) ? node.size.width : 200, h = Number.isFinite(node.size.height) ? node.size.height : 120;
+    if (node.position.x >= x0 && node.position.y >= y0 && node.position.x + w <= x1 && node.position.y + h <= y1) return;
+    // The deterministic spot is off screen: pin the node inside the current view with a Node line.
+    let x = Math.round(x0 + (x1 - x0) / 2 - w / 2), y = Math.round(y0 + (y1 - y0) / 2 - h / 2);
+    const others = visualNodes(ws).filter((item) => !item.members.some((member) => member.id === node.id));
+    for (let i = 0; i < 30 && others.some((b) => x < b.position.x + b.width && x + w > b.position.x && y < b.position.y + b.height && y + h > b.position.y); i++) { x += 32; y += 32; }
+    store.replaceFromText(appendCalculatorExpression(store.text.value, `Node(${name}, pos=(${x}, ${y}))`));
+  };
+
+  const performDelete = (ids: string[], mode: 'node' | 'variables') => {
+    try {
+      if (mode === 'node' && ids.length > 1) store.transaction(() => { for (const id of ids.slice(1)) store.ungroupNode(id); });
+      else store.removeNodes(ids);
+      selectedVar.value = null;
+      operationError.value = '';
+    } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+  };
+
+  const requestDelete = (ids: string[]) => {
+    if (ids.length <= 1 || prefs.value.deleteGroupBehavior === 'variables') performDelete(ids, 'variables');
+    else if (prefs.value.deleteGroupBehavior === 'node') performDelete(ids, 'node');
+    else deleteDialog.value = ids;
+  };
+
+  const setPreferences = (next: Preferences) => { prefs.value = next; savePreferences(next); };
+
+  const selectedNodeIds = (): string[] => {
+    const own = selectedVar.value;
+    const fromSheet = sheetActions.current?.selectedNodeIds() ?? [];
+    if (own && (!isVisible('sheet') || !fromSheet.includes(own))) return [own];
+    return fromSheet.length ? fromSheet : own ? [own] : [];
+  };
+
+  const currentFormat = (): VariableFormat => {
+    const id = selectedNodeIds()[0];
+    return store.workspace.value.nodes.find((node) => node.id === id)?.format ?? {};
+  };
+
+  const borderStyle = useSignal<'solid' | 'dashed' | 'dotted' | 'double'>('solid');
+  const borderColor = useSignal('#202020');
+  const cellMode = () => isVisible('sheet') && sheetActions.current !== null;
+  type StyleNow = { bold: boolean; italic: boolean; underline: boolean; color: string; fill: string; size: number; align: 'left' | 'center' | 'right' };
+  const styleNow = (): StyleNow => {
+    void sheetSelection.value;
+    void store.workspace.value;
+    const v = currentFormat();
+    const c = cellMode() ? sheetActions.current!.activeFormat() : {};
+    return {
+      bold: c.bold ?? v.FontWeight === 'bold', italic: c.italic ?? v.FontAngle === 'italic', underline: c.underline ?? v.FontUnderline === true,
+      color: c.textColor ?? v.Color ?? '', fill: c.fillColor ?? v.BackgroundColor ?? '', size: c.fontSize ?? v.FontSize ?? 12, align: c.alignment ?? v.HorizontalAlignment ?? 'left',
+    };
+  };
+  type StylePatch = { bold?: boolean; italic?: boolean; underline?: boolean; color?: string | null; fill?: string | null; size?: number | null; align?: 'left' | 'center' | 'right'; borderStyle?: 'solid' | 'dashed' | 'dotted' | 'double'; borderColor?: string };
+  /** Sheet visible: decorate the selected cells (Format lines). Otherwise decorate the selected variable (x.Property lines). */
+  const setStyle = (patch: StylePatch) => {
+    if (cellMode()) {
+      const cell: Record<string, unknown> = {};
+      if (patch.bold !== undefined) cell.bold = patch.bold;
+      if (patch.italic !== undefined) cell.italic = patch.italic;
+      if (patch.underline !== undefined) cell.underline = patch.underline;
+      if ('color' in patch) cell.textColor = patch.color ?? undefined;
+      if ('fill' in patch) cell.fillColor = patch.fill ?? undefined;
+      if ('size' in patch) cell.fontSize = patch.size ?? undefined;
+      if (patch.align) cell.alignment = patch.align;
+      if (patch.borderStyle) cell.borderStyle = patch.borderStyle;
+      if (patch.borderColor) cell.borderColor = patch.borderColor;
+      sheetActions.current!.format(cell);
+      return;
+    }
+    const variable: { [K in keyof VariableFormat]?: VariableFormat[K] | null } = {};
+    if (patch.bold !== undefined) variable.FontWeight = patch.bold ? 'bold' : null;
+    if (patch.italic !== undefined) variable.FontAngle = patch.italic ? 'italic' : null;
+    if (patch.underline !== undefined) variable.FontUnderline = patch.underline ? true : null;
+    if ('color' in patch) variable.Color = patch.color ?? null;
+    if ('fill' in patch) variable.BackgroundColor = patch.fill ?? null;
+    if ('size' in patch) variable.FontSize = patch.size ?? null;
+    if (patch.align) variable.HorizontalAlignment = patch.align === 'left' ? null : patch.align;
+    if (Object.keys(variable).length) applyFormat(variable);
+  };
+  const clearStyle = () => {
+    if (cellMode()) sheetActions.current!.format({}, undefined, true);
+    else applyFormat({ FontWeight: null, FontAngle: null, FontUnderline: null, Color: null, BackgroundColor: null, HorizontalAlignment: null, FontSize: null, HeaderAlignment: null, NumberFormat: null, Decimals: null, AlignDecimal: null, Unit: null });
+  };
+  const applyBorders = (mode: 'all' | 'outer' | 'none') => sheetActions.current?.format({ borderStyle: borderStyle.value, borderColor: borderColor.value }, mode);
+  const defaultDecimals = (format: VariableFormat) => format.NumberFormat === 'percent' ? 1 : 2;
+  const selectedSymbol = (): string => {
+    const id = selectedNodeIds()[0];
+    const node = store.workspace.value.nodes.find((item) => item.id === id);
+    return node?.outputs.find((cell) => cell.id === 'result')?.name ?? '';
+  };
+  const renameSelected = (name: string, input: HTMLInputElement) => {
+    const id = selectedNodeIds()[0];
+    const next = name.trim();
+    if (!id || !next || next === selectedSymbol()) { input.value = selectedSymbol(); return; }
+    try { store.setVariableName(id, next); operationError.value = ''; } catch (error) { input.value = selectedSymbol(); operationError.value = error instanceof Error ? error.message : String(error); }
+  };
+  const applyFormat = (patch: { [K in keyof VariableFormat]?: VariableFormat[K] | null }) => {
+    try {
+      const ids = selectedNodeIds();
+      if (!ids.length) throw new Error('Select a variable first');
+      store.setVariableFormat(ids, patch);
+      operationError.value = '';
+    } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+  };
+
+  const nodeClipboardText = (): string => {
+    const id = selectedVar.value;
+    if (!id) return '';
+    const ws = store.workspace.value;
+    const members = visualNodes(ws).find((item) => item.members.some((member) => member.id === id))?.members ?? [];
+    const lines: string[] = [];
+    for (const member of members) {
+      const canonical = ws.nodes.find((node) => node.id === (member.canonicalId ?? member.id));
+      const output = canonical?.outputs.find((cell) => cell.id === 'result');
+      if (!canonical || !output?.formula) continue;
+      lines.push(canonical.parameters ? output.formula : `${output.name} = ${output.formula}`);
+      for (const [key, value] of Object.entries(canonical.format ?? {})) lines.push(`${output.name}.${key} = ${JSON.stringify(value)}`);
+    }
+    if (members.length > 1) {
+      const names = members.map((member) => ws.nodes.find((node) => node.id === (member.canonicalId ?? member.id))?.outputs.find((cell) => cell.id === 'result')?.name).filter(Boolean);
+      if (names.length > 1) lines.push(`Node(${names.join(', ')})`);
+    }
+    return lines.join('\n');
+  };
+
+  const pasteNodes = (text: string) => {
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before pasting nodes');
+      let lines = text.replace(/\r/g, '').split('\n').filter((line) => line.trim());
+      const defined = lines.flatMap((line) => { const m = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\([^()]*\))?\s*=(?!=)/.exec(line); return m && !/^(?:Node|Graph)$/.test(m[1]) && !/^\s*[A-Za-z][A-Za-z0-9_]*\.[A-Za-z]/.test(line) ? [m[1]] : []; });
+      if (!defined.length) throw new Error('The clipboard does not contain Sailway definitions');
+      const used = new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
+      const names = new Map<string, string>();
+      for (const name of new Set(defined)) {
+        if (!used.has(name)) { used.add(name); continue; }
+        const fresh = sanitizeName(`${name}_copy`, used, 'v');
+        names.set(name, fresh);
+      }
+      for (const [from, to] of names) lines = renameSymbolInLines(lines, from, to);
+      const groupIndex = lines.findIndex((line) => /^\s*Node\(/.test(line));
+      if (groupIndex >= 0) {
+        // A copied multi-variable node stays one node; drop it in the middle of the current view.
+        const stage = stageRef.current, v = viewport.value;
+        const members = /^\s*Node\(([^)]*)\)/.exec(lines[groupIndex])?.[1].split(',').map((item) => item.trim()).filter((item) => /^[A-Za-z]\w*$/.test(item)) ?? [];
+        const w = Math.max(220, members.length * 190), h = 170;
+        const rect = stage?.getBoundingClientRect();
+        let x = rect ? Math.round((rect.width / 2 - v.x) / v.scale - w / 2) : 0, y = rect ? Math.round((rect.height / 2 - v.y) / v.scale - h / 2) : 0;
+        const others = visualNodes(store.workspace.value);
+        for (let i = 0; i < 30 && others.some((b) => x < b.position.x + b.width && x + w > b.position.x && y < b.position.y + b.height && y + h > b.position.y); i++) { x += 32; y += 32; }
+        lines[groupIndex] = lines[groupIndex].replace(/\)\s*$/, () => `, pos=(${x}, ${y}))`);
+      }
+      let next = store.text.value;
+      for (const line of lines) next = appendCalculatorExpression(next, line);
+      calculatorToWorkspace(next);
+      if (!store.replaceFromText(next)) throw new Error(store.parseError.value ?? 'Could not paste');
+      const first = names.get(defined[0]) ?? defined[0];
+      selectedVar.value = `calc-${first}`;
+      if (groupIndex < 0) placeInView(first);
+      operationError.value = '';
+    } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+  };
+
+  useEffect(() => {
+    const editable = (target: EventTarget | null) => target instanceof HTMLElement && !!target.closest('input, textarea, select, math-field, [contenteditable="true"], .sheet-view, .modal-backdrop');
+    const onKey = (event: KeyboardEvent) => {
+      const letter = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (letter === 'b' || letter === 'i' || letter === 'u')
+        && !(event.target instanceof HTMLElement && event.target.closest('textarea.workspace-editor, math-field, .name-input, .modal-backdrop'))) {
+        event.preventDefault();
+        const format = currentFormat();
+        if (letter === 'b') applyFormat({ FontWeight: format.FontWeight === 'bold' ? null : 'bold' });
+        else if (letter === 'i') applyFormat({ FontAngle: format.FontAngle === 'italic' ? null : 'italic' });
+        else applyFormat({ FontUnderline: format.FontUnderline ? null : true });
+        return;
+      }
+      if ((event.key !== 'Delete' && event.key !== 'Backspace') || editable(event.target) || !isVisible('nodes')) return;
+      const plotId = store.selectedPlotId.value;
+      if (plotId) {
+        event.preventDefault();
+        try { store.removePlot(plotId); } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+        return;
+      }
+      const id = selectedVar.value;
+      if (!id) return;
+      event.preventDefault();
+      const members = visualNodes(store.workspace.value).find((item) => item.members.some((member) => member.id === id))?.members ?? [];
+      if (members.length) requestDelete(members.map((member) => member.id));
+    };
+    const onCopy = (event: ClipboardEvent) => {
+      if (editable(event.target) || !isVisible('nodes')) return;
+      const text = nodeClipboardText();
+      if (!text) return;
+      event.preventDefault();
+      event.clipboardData?.setData('text/plain', text);
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      if (editable(event.target) || !isVisible('nodes')) return;
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      if (!text.trim()) return;
+      event.preventDefault();
+      pasteNodes(text);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('copy', onCopy);
+    document.addEventListener('paste', onPaste);
+    return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('copy', onCopy); document.removeEventListener('paste', onPaste); };
+  }, []);
+
+  const connectPorts = (port: PortRef, direction: 'input' | 'output') => {
+    const draft = wireDraft.value;
+    if (!draft || draft.direction === direction) return;
+    try {
+      store.connect(direction === 'output' ? port : draft.port, direction === 'input' ? port : draft.port);
+      operationError.value = '';
+    } catch (error) {
+      operationError.value = error instanceof Error ? error.message : String(error);
+    } finally {
+      wireDraft.value = null;
+    }
+  };
+
+  useEffect(() => {
+    const lastPointer = { x: 0, y: 0 };
+    let edge: { since: number; vx: number; vy: number } | null = null;
+    const moveDrag = (drag: DragState, clientX: number, clientY: number) => {
+      const scale = viewport.value.scale;
+      const delta = { x: (clientX - drag.pointerX) / scale + drag.extra.x, y: (clientY - drag.pointerY) / scale + drag.extra.y };
+      drag.element.style.left = `${drag.elementStart.x + delta.x}px`;
+      drag.element.style.top = `${drag.elementStart.y + delta.y}px`;
+      const workspace = store.workspace.value;
+      const overrides = new Map(drag.members.map((member) => [member.nodeId, { x: member.start.x + delta.x, y: member.start.y + delta.y }]));
+      updateWireGeometry(stageRef.current, workspace, visualNodes(workspace, overrides));
+      const snap = store.parseError.value === null ? findDragSnap(workspace, drag, delta) : null;
+      snapPreview.value = snap ? { nodeId: drag.nodeId, position: snap.position, targetId: snap.targetId } : null;
+    };
+    const detectEdge = (clientX: number, clientY: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const margin = 36;
+      const vx = clientX < rect.left + margin ? 1 : clientX > rect.right - margin ? -1 : 0;
+      const vy = clientY < rect.top + margin ? 1 : clientY > rect.bottom - margin ? -1 : 0;
+      if (!vx && !vy) edge = null;
+      else if (!edge || edge.vx !== vx || edge.vy !== vy) edge = { since: performance.now(), vx, vy };
+    };
+    // Holding a dragged node against an edge for a second pans the canvas that way.
+    const edgeTimer = window.setInterval(() => {
+      const drag = dragState.current;
+      if (!drag || !edge || performance.now() - edge.since < 1000) return;
+      const step = 10, current = viewport.value;
+      viewport.value = { ...current, x: current.x + edge.vx * step, y: current.y + edge.vy * step };
+      drag.extra = { x: drag.extra.x - edge.vx * step / current.scale, y: drag.extra.y - edge.vy * step / current.scale };
+      moveDrag(drag, lastPointer.x, lastPointer.y);
+    }, 16);
+    const onPointerMove = (event: PointerEvent) => {
+      const currentDrag = dragState.current;
+      if (currentDrag) {
+        lastPointer.x = event.clientX; lastPointer.y = event.clientY;
+        detectEdge(event.clientX, event.clientY);
+        moveDrag(currentDrag, event.clientX, event.clientY);
+        return;
+      }
+      const currentResize = resizeState.current;
+      if (currentResize) {
+        const scale = viewport.value.scale;
+        const cols = currentResize.axis === 'y' ? currentResize.cols : Math.max(1, Math.min(60, currentResize.cols + Math.round((event.clientX - currentResize.pointerX) / scale / currentResize.cellW)));
+        const rows = currentResize.axis === 'x' ? currentResize.rows : Math.max(1, Math.min(500, currentResize.rows + Math.round((event.clientY - currentResize.pointerY) / scale / CELL_HEIGHT)));
+        resizePreview.value = { nodeId: currentResize.nodeId, cellId: currentResize.cellId, rows, cols, cellW: currentResize.cellW };
+        return;
+      }
+      const currentPan = panState.current;
+      if (currentPan) {
+        viewport.value = {
+          ...currentPan.start,
+          x: currentPan.start.x + event.clientX - currentPan.pointerX,
+          y: currentPan.start.y + event.clientY - currentPan.pointerY,
+        };
+        return;
+      }
+      const draft = wireDraft.value;
+      const stage = stageRef.current;
+      if (draft && stage) {
+        const rect = stage.getBoundingClientRect();
+        const currentView = viewport.value;
+        wireDraft.value = {
+          ...draft,
+          point: {
+            x: (event.clientX - rect.left - currentView.x) / currentView.scale,
+            y: (event.clientY - rect.top - currentView.y) / currentView.scale,
+          },
+        };
+      }
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const currentDrag = dragState.current;
+      if (currentDrag) {
+        const delta = {
+          x: (event.clientX - currentDrag.pointerX) / viewport.value.scale + currentDrag.extra.x,
+          y: (event.clientY - currentDrag.pointerY) / viewport.value.scale + currentDrag.extra.y,
+        };
+        const position = {
+          x: currentDrag.start.x + delta.x,
+          y: currentDrag.start.y + delta.y,
+        };
+        const movingIds = new Set(currentDrag.members.map((member) => member.nodeId));
+        const snap = store.parseError.value === null ? findDragSnap(store.workspace.value, currentDrag, delta) : null;
+        const finalPosition = snap?.position ?? position;
+        const snapDelta = { x: finalPosition.x - position.x, y: finalPosition.y - position.y };
+        try {
+          store.transaction(() => {
+            store.updateNodePositions(currentDrag.members.map((member) => ({
+              nodeId: member.nodeId,
+              position: {
+                x: member.start.x + delta.x + snapDelta.x,
+                y: member.start.y + delta.y + snapDelta.y,
+              },
+            })));
+            if (snap && store.parseError.value === null) {
+              const target = store.workspace.value.nodes.find((node) => node.id === snap.targetId);
+              const targetGroup = target?.groupId
+                ? store.workspace.value.groups.find((group) => group.id === target.groupId)?.nodeIds ?? []
+                : [];
+              store.groupNodes([...movingIds, ...(targetGroup.length ? targetGroup : [snap.targetId])]);
+            }
+          });
+          operationError.value = '';
+        } catch (error) {
+          operationError.value = error instanceof Error ? error.message : String(error);
+          const workspace = store.workspace.value;
+          const currentNodes = visualNodes(workspace);
+          const currentVisual = currentNodes.find((item) => item.members.some((member) => member.id === currentDrag.nodeId));
+          currentDrag.element.style.left = `${currentVisual?.position.x ?? currentDrag.elementStart.x}px`;
+          currentDrag.element.style.top = `${currentVisual?.position.y ?? currentDrag.elementStart.y}px`;
+          updateWireGeometry(stageRef.current, workspace, currentNodes);
+        }
+        dragState.current = null;
+        snapPreview.value = null;
+      }
+      const currentResize = resizeState.current;
+      if (currentResize) {
+        const preview = resizePreview.value;
+        resizeState.current = null;
+        resizePreview.value = null;
+        if (preview && (preview.rows !== currentResize.rows || preview.cols !== currentResize.cols)) {
+          try {
+            store.setCellFormula(currentResize.nodeId, currentResize.cellId, resizeLiteral(currentResize.value, preview.rows, preview.cols));
+            operationError.value = '';
+          } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+        }
+      }
+      const endedPan = panState.current;
+      if (endedPan) {
+        // A click on the empty canvas (no drag) clears the selection.
+        if (Math.hypot(event.clientX - endedPan.pointerX, event.clientY - endedPan.pointerY) < 4) { selectedVar.value = null; store.selectPlot(null); }
+        panning.value = false;
+      }
+      edge = null;
+      panState.current = null;
+      if (wireDraft.value) {
+        const port = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-port-direction]');
+        const direction = port?.dataset.portDirection;
+        if (port?.dataset.nodeId && port.dataset.cellId && (direction === 'input' || direction === 'output')) {
+          connectPorts({ nodeId: port.dataset.nodeId, cellId: port.dataset.cellId }, direction);
+        }
+        wireDraft.value = null;
+      }
+    };
+
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.clearInterval(edgeTimer);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, []);
+
+  const workspace = store.workspace.value;
+  const editorText = store.text.value.endsWith('\n') ? store.text.value : `${store.text.value}\n`;
+  const outputsByLine = new Map(store.lineOutputs.value.map((output) => [output.line, output]));
+  const viewStyle = {
+    transform: `translate3d(${viewport.value.x}px, ${viewport.value.y}px, 0) scale(${viewport.value.scale})`,
+  };
+  const visual = visualNodes(workspace);
+  const wireCount = workspace.wires.length;
+
+  const startDrag = (node: GraphNode, element: HTMLElement, event: PointerEvent) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest('button:not(.editable-name)')) return;
+    event.preventDefault();
+    const memberIds = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
+    const members = memberIds.flatMap((nodeId) => {
+      const member = workspace.nodes.find((item) => item.id === nodeId);
+      return member ? [{ nodeId, start: { ...member.position } }] : [];
+    });
+    dragState.current = {
+      nodeId: node.id,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      start: { ...node.position },
+      members,
+      element,
+      extra: { x: 0, y: 0 },
+      elementStart: { x: Number.parseFloat(element.style.left), y: Number.parseFloat(element.style.top) },
+    };
+  };
+
+  const startPan = (event: PointerEvent) => {
+    if (event.button !== 0 || (event.target as HTMLElement).closest('.node-card, button, textarea, .toolbar, .canvas-toolbar, .sail-graph-view, .sail-graph-panel')) return;
+    panState.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      start: { ...viewport.value },
+    };
+    panning.value = true;
+  };
+
+  const startResize = (member: GraphNode, cell: CellModel, axis: 'x' | 'y' | 'xy', event: PointerEvent, grid: HTMLElement | null) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rows = valueRows(cell.value);
+    const cols = Math.max(1, ...rows.map((row) => row.length));
+    const measured = grid ? grid.getBoundingClientRect().width / viewport.value.scale / cols : CELL_WIDTH;
+    resizeState.current = {
+      nodeId: member.id, cellId: cell.id, pointerX: event.clientX, pointerY: event.clientY, axis,
+      rows: Math.max(1, rows.length), cols, value: cell.value, cellW: Math.max(24, measured),
+    };
+    resizePreview.value = { nodeId: member.id, cellId: cell.id, rows: Math.max(1, rows.length), cols, cellW: Math.max(24, measured) };
+  };
+
+  const zoomAt = (event: WheelEvent) => {
+    if (!stageRef.current) return;
+    event.preventDefault();
+    const rect = stageRef.current.getBoundingClientRect();
+    const pointerX = event.clientX - rect.left;
+    const pointerY = event.clientY - rect.top;
+    const old = viewport.value;
+    const scale = Math.min(1.7, Math.max(0.42, old.scale * (event.deltaY < 0 ? 1.08 : 0.92)));
+    const ratio = scale / old.scale;
+    viewport.value = {
+      scale,
+      x: pointerX - (pointerX - old.x) * ratio,
+      y: pointerY - (pointerY - old.y) * ratio,
+    };
+  };
+
+  const addEquation = () => {
+    const field = equationRef.current;
+    if (!field) return;
+    const expression = field.getValue('ascii-math').trim();
+    if (!expression) return;
+    const next = appendCalculatorExpression(store.text.value, expression);
+    if (store.replaceFromText(next)) {
+      field.value = '';
+      operationError.value = '';
+      const defined = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*=/.exec(expression)?.[1];
+      if (defined) { selectedVar.value = `calc-${defined}`; placeInView(defined); }
+    }
+  };
+
+  const editGridValue = (nodeId: string, cellId: string, value: unknown, row: number, column: number, input: string) => {
+    try {
+      store.setCellFormula(nodeId, cellId, editLiteralValue(value, row, column, input));
+      operationError.value = '';
+    } catch (error) {
+      operationError.value = error instanceof Error ? error.message : String(error);
+    }
+  };
+
+  const updateRecents = (next: RecentFile[]) => { recents.value = next; writeRecentFiles(next); };
+  /** Remember a file the user opened or saved (handles are kept in IndexedDB so it can be reopened). */
+  const rememberDocument = async (name: string, handle: FileSystemFileHandle | null, modified = Date.now()) => {
+    try {
+      const id = handle ? await idForHandle(handle, recents.value) : `b:${name}`;
+      if (handle) await putHandle(id, handle);
+      updateRecents(rememberFile(recents.value, { id, name, modified, accessed: Date.now(), reopenable: handle !== null }));
+    } catch { /* history is a convenience */ }
+  };
+  const removeRecent = async (file: RecentFile) => {
+    updateRecents(recents.value.filter((item) => item.id !== file.id));
+    try { await deleteHandle(file.id); } catch { /* ignore */ }
+  };
+  /** Run an action that replaces the document, asking first when there are unsaved changes. */
+  const guard = (run: () => void | Promise<void>) => {
+    if (!store.hasUnsavedChanges && !hasDrafts()) { void run(); return; }
+    pending.value = { run };
+  };
+  const loadDocument = (text: string, name: string, handle: FileSystemFileHandle | null, modified?: number) => {
+    store.loadFromText(text);
+    store.markSaved(text);
+    files.value = new Map(files.value).set(store.documentId.value, { name, handle });
+    clearDrafts();
+    operationError.value = '';
+    leaveHome();
+    void rememberDocument(name, handle, modified);
+  };
+  const openFile = async (file: File, handle: FileSystemFileHandle | null = null) => {
+    try {
+      const text = await file.text();
+      guard(() => loadDocument(text, file.name, handle, file.lastModified));
+    } catch (error) {
+      operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  const openRecent = async (file: RecentFile) => {
+    try {
+      const handle = file.reopenable ? await getHandle(file.id) : undefined;
+      if (!handle) { missing.value = file; return; }
+      const granting = handle as FileSystemFileHandle & { queryPermission(o: { mode: string }): Promise<string>; requestPermission(o: { mode: string }): Promise<string> };
+      if (await granting.queryPermission({ mode: 'read' }) !== 'granted' && await granting.requestPermission({ mode: 'read' }) !== 'granted') throw new Error('Permission to open this file was not granted.');
+      let picked: File;
+      try { picked = await handle.getFile(); } catch (error) {
+        if (error instanceof DOMException && error.name === 'NotFoundError') { missing.value = file; return; }
+        throw error;
+      }
+      const text = await picked.text();
+      guard(() => loadDocument(text, picked.name, handle, picked.lastModified));
+    } catch (error) {
+      operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  const openTemplate = (template: Template) => guard(() => {
+    store.loadFromText(template.text);
+    files.value = new Map(files.value).set(store.documentId.value, { name: `Untitled - ${template.title}.sail`, handle: null });
+    clearDrafts();
+    operationError.value = '';
+    paneSelected.value = ['text', 'sheet'];
+  });
+
+  const newWorkspace = () => guard(() => {
+    leaveHome();
+    store.loadFromText('\n');
+    store.markSaved();
+    files.value = new Map(files.value).set(store.documentId.value, { name: 'workspace.sail', handle: null });
+    clearDrafts();
+    operationError.value = '';
+  });
+
+  // The installed app can be started by double-clicking a .sail file.
+  useEffect(() => {
+    void startupWorkspace().then(async (handle) => {
+      if (!handle) return;
+      try { await openFile(await handle.getFile(), handle as unknown as FileSystemFileHandle); } catch (error) { operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`; }
+    });
+  }, []);
+
+  const chooseFile = async () => {
+    if (!window.showOpenFilePicker) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const handles = await window.showOpenFilePicker({
+        multiple: false,
+        types: [{ description: 'Sailway workspace', accept: { 'text/plain': ['.sail', '.txt'] } }],
+      });
+      if (handles[0]) await openFile(await handles[0].getFile(), handles[0]);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+
+  const saveFile = async (saveAs = false) => {
+    if (saving.peek()) return;
+    saving.value = true;
+    try {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLInputElement && isDraftInput(focused)) focused.blur();
+      if (hasDrafts()) throw new Error('Finish or clear the current edit before saving');
+      const text = store.textForSaving();
+      const documentId = store.documentId.value;
+      const file = files.value.get(documentId) ?? { name: 'workspace.sail', handle: null };
+      if ((file.handle && !saveAs) || window.showSaveFilePicker) {
+        // Save As (and the first Save) always opens the system dialog so the file lands where the user picks.
+        const handle = (saveAs ? null : file.handle) ?? await window.showSaveFilePicker!({
+          id: 'sailway-workspaces',
+          startIn: file.handle ?? 'documents',
+          suggestedName: file.name.endsWith('.sail') ? file.name : `${file.name.replace(/\.[^.]+$/, '')}.sail`,
+          excludeAcceptAllOption: true,
+          types: [{ description: 'Sailway workspace (.sail)', accept: { 'text/plain': ['.sail'] } }],
+        } as never);
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(text);
+          await writable.close();
+        } catch (error) {
+          await writable.abort();
+          throw error;
+        }
+        files.value = new Map(files.value).set(documentId, { name: handle.name, handle });
+        notice.value = `Saved to ${handle.name}`;
+        void rememberDocument(handle.name, handle);
+      } else {
+        // This browser cannot show a folder picker, so ask for the name and use the browser's download folder.
+        let name = file.name;
+        if (saveAs || !files.value.has(documentId)) {
+          const answer = window.prompt('This browser cannot choose a folder, so the file goes to your Downloads folder. File name:', file.name);
+          if (answer === null) return;
+          name = answer.trim() || file.name;
+        }
+        if (!/\.sail$/i.test(name)) name = `${name.replace(/\.[^.]+$/, '')}.sail`;
+        download(name, text);
+        files.value = new Map(files.value).set(documentId, { name, handle: null });
+        notice.value = `Saved ${name} to the Downloads folder. Use Chrome or Edge to pick any folder.`;
+      }
+      store.markSaved(text, documentId);
+      operationError.value = '';
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      operationError.value = `Could not save file: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      saving.value = false;
+    }
+  };
+
+  const fail = (error: unknown) => { operationError.value = error instanceof Error ? error.message : String(error); };
+
+  const download = (name: string, text: string, type = 'text/plain') => {
+    const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const baseName = () => (files.value.get(store.documentId.value)?.name ?? 'workspace.sail').replace(/\.[^.]+$/, '');
+
+  const importCsv = async (file: File) => {
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before importing');
+      const rows = parseCsv(await file.text());
+      if (!rows.length) throw new Error('The CSV file is empty');
+      const used = new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
+      let text = store.text.value;
+      for (const definition of csvToDefinitions(rows, used)) text = appendCalculatorExpression(text, definition);
+      if (!store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not import CSV');
+      leaveHome();
+      operationError.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const exportCsv = () => {
+    const columns = sheetColumns(store.workspace.value).filter((column) => !column.cell.error);
+    if (!columns.length) { operationError.value = 'There are no variables to export'; return; }
+    download(`${baseName()}.csv`, toCsv(columns), 'text/csv');
+  };
+
+  const newVariable = () => {
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before adding a variable');
+      const used = new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
+      const name = sanitizeName('x', used, 'x');
+      if (!store.replaceFromText(appendCalculatorExpression(store.text.value, `${name} = 0`))) throw new Error(store.parseError.value ?? 'Could not add a variable');
+      selectedVar.value = `calc-${name}`;
+      placeInView(name);
+      operationError.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const deleteVariable = () => {
+    try {
+      const id = selectedVar.value ?? sheetActions.current?.selectedNodeId();
+      if (!id) throw new Error('Select a variable first');
+      store.removeNodes([id]);
+      selectedVar.value = null;
+      operationError.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const applyFunction = (fn: string) => {
+    try {
+      const target = store.workspace.value.nodes.find((node) => node.id === selectedVar.value && node.source === 'calculator');
+      const symbol = target?.outputs[0]?.name;
+      if (!symbol) throw new Error('Select a variable to apply the function to');
+      const used = new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
+      const name = sanitizeName(`${fn}_${symbol}`, used);
+      if (!store.replaceFromText(appendCalculatorExpression(store.text.value, `${name} = ${fn}(${symbol})`))) throw new Error(store.parseError.value ?? 'Could not insert function');
+      selectedVar.value = `calc-${name}`;
+      placeInView(name);
+      operationError.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const insertGraph = () => {
+    try {
+      store.createPlot(store.workspace.value.nodes.find((node) => node.id === selectedVar.value)?.outputs[0]?.name);
+      openGraph();
+      operationError.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const fitView = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const boxes = [
+      ...visualNodes(store.workspace.value).map((node) => ({ x: node.position.x, y: node.position.y, w: node.width, h: node.height })),
+      ...(store.workspace.value.plots ?? []).map((plot) => ({ x: plot.position.x, y: plot.position.y, w: plot.size.width, h: plot.size.height })),
+    ].filter((box) => Number.isFinite(box.x) && Number.isFinite(box.y));
+    if (!boxes.length) { viewport.value = initialViewport; return; }
+    const minX = Math.min(...boxes.map((b) => b.x)), minY = Math.min(...boxes.map((b) => b.y));
+    const maxX = Math.max(...boxes.map((b) => b.x + b.w)), maxY = Math.max(...boxes.map((b) => b.y + b.h));
+    const pad = 60, rect = stage.getBoundingClientRect();
+    const scale = Math.max(0.42, Math.min(1.2, (rect.width - pad * 2) / (maxX - minX), (rect.height - pad * 2) / (maxY - minY)));
+    viewport.value = { scale, x: (rect.width - (maxX - minX) * scale) / 2 - minX * scale, y: (rect.height - (maxY - minY) * scale) / 2 - minY * scale };
+  };
+
+  const focusEquation = () => {
+    showPane('text');
+    window.setTimeout(() => equationRef.current?.focus(), 30);
+  };
+
+  // Keep a local draft so a closed tab never loses work.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try { window.localStorage.setItem(DRAFT_KEY, store.text.value); } catch { /* storage unavailable */ }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [store.text.value]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === 's') { event.preventDefault(); void saveFile(event.shiftKey); return; }
+      if (key === 'o') { event.preventDefault(); void chooseFile(); return; }
+      if (key !== 'z' && key !== 'y') return;
+      const editable = event.composedPath().find((item) =>
+        item instanceof HTMLElement && (item.matches('input, textarea, math-field, [contenteditable="true"]'))) as HTMLElement | undefined;
+      if (editable && !editable.matches('.workspace-editor, .cell-formula')) return;
+      event.preventDefault();
+      if (key === 'y' || event.shiftKey) store.redo(); else store.undo();
+      operationError.value = '';
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  return (
+    <div class={`app-shell ${darkTheme.value ? 'theme-dark' : ''}`}>
+      <header class="titlebar">
+        <div class="brand-lockup">
+          <img class="brand-mark" src={`${import.meta.env.BASE_URL}icon.png`} alt="" />
+          <div class="brand-name">Sailway</div>
+        </div>
+        <div class="quick-access">
+          <button title="Save (Ctrl+S)" aria-label="Save file" disabled={saving.value} onClick={() => void saveFile()}><Icon name="save" size={16} /></button>
+          <button title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!store.canUndo.value} onClick={() => { store.undo(); operationError.value = ''; }}><Icon name="undo" size={16} /></button>
+          <button title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!store.canRedo.value} onClick={() => { store.redo(); operationError.value = ''; }}><Icon name="redo" size={16} /></button>
+        </div>
+        <button class="titlebar-gear" title="Preferences" aria-label="Preferences" onClick={() => { openPane('prefs'); }}><Icon name="gear" size={16} /></button>
+        <div class="doc-title">{files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}{store.hasUnsavedChanges ? ' •' : ''}<span> — Sailway</span></div>
+      </header>
+      <input ref={fileInputRef} type="file" accept=".sail,.txt,text/plain" hidden onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) void openFile(file);
+      }} />
+      <input ref={csvInputRef} type="file" accept=".csv,text/csv" hidden onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) void importCsv(file);
+      }} />
+      <RibbonTabs tab={ribbonTab.value} onTab={(tab) => { ribbonTab.value = tab; }} collapsed={ribbonCollapsed.value} onToggle={() => { ribbonCollapsed.value = !ribbonCollapsed.value; }} />
+      {!ribbonCollapsed.value && (
+        <div class="ribbon" role="tabpanel">
+          {ribbonTab.value === 'File' && <>
+            <RibbonGroup label="Workspace">
+              <RibbonButton icon="new" label="New" onClick={newWorkspace} title="Start a blank workspace" />
+              <RibbonButton icon="open" label="Open" onClick={() => void chooseFile()} hint="Ctrl+O" />
+              <RibbonButton icon="save" label="Save" onClick={() => void saveFile()} disabled={saving.value} hint="Ctrl+S" />
+              <RibbonButton icon="saveas" label="Save As" onClick={() => void saveFile(true)} hint="Ctrl+Shift+S" />
+            </RibbonGroup>
+            <RibbonGroup label="Data">
+              <RibbonButton icon="csvin" label="Import CSV" onClick={() => csvInputRef.current?.click()} title="Add each CSV column as a variable" />
+              <RibbonButton icon="csvout" label="Export CSV" onClick={exportCsv} title="Download all variables as columns" />
+              <RibbonButton icon="text" label="Download text" onClick={() => download(`${baseName()}.sail`, store.text.value)} title="Download the workspace text" />
+            </RibbonGroup>
+            <RibbonGroup label="Settings">
+              <RibbonButton icon="gear" label="Preferences" onClick={() => { openPane('prefs'); }} />
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'Home' && <>
+            <RibbonGroup label="Undo">
+              <RibbonButton icon="undo" label="Undo" onClick={() => { store.undo(); operationError.value = ''; }} disabled={!store.canUndo.value} hint="Ctrl+Z" />
+              <RibbonButton icon="redo" label="Redo" onClick={() => { store.redo(); operationError.value = ''; }} disabled={!store.canRedo.value} hint="Ctrl+Y" />
+            </RibbonGroup>
+            <RibbonGroup label="Clipboard">
+              <RibbonButton icon="paste" label="Paste" onClick={() => void sheetActions.current?.paste()} hint="Ctrl+V" />
+              <div class="rb-stack">
+                <RibbonButton small icon="cut" label="Cut" onClick={() => sheetActions.current?.cut()} hint="Ctrl+X" />
+                <RibbonButton small icon="copy" label="Copy" onClick={() => sheetActions.current?.copy()} hint="Ctrl+C" />
+                <RibbonButton small icon="clear" label="Clear" onClick={() => sheetActions.current?.clear()} hint="Delete" />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Font">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <RibbonSelect label="Font size" value={String(styleNow().size)} options={FONT_SIZES} width={52} onChange={(value) => setStyle({ size: value === '12' ? null : Number(value) })} />
+                  <RibbonButton small glyph="b" label="" title="Bold (Ctrl+B)" hint="x.FontWeight" active={styleNow().bold} onClick={() => setStyle({ bold: !styleNow().bold })} />
+                  <RibbonButton small glyph="i" label="" title="Italic (Ctrl+I)" hint="x.FontAngle" active={styleNow().italic} onClick={() => setStyle({ italic: !styleNow().italic })} />
+                  <RibbonButton small glyph="u" label="" title="Underline (Ctrl+U)" hint="x.FontUnderline" active={styleNow().underline} onClick={() => setStyle({ underline: !styleNow().underline })} />
+                </div>
+                <div class="rb-row">
+                  <RibbonColor label="Text" glyph="color" title="Text color" value={styleNow().color} onChange={(color) => setStyle({ color })} />
+                  <RibbonColor label="Fill" glyph="fill" title="Fill color" value={styleNow().fill} onChange={(color) => setStyle({ fill: color })} />
+                </div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Alignment">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <RibbonButton small icon="alignleft" label="" title="Align left" active={styleNow().align === 'left'} onClick={() => setStyle({ align: 'left' })} />
+                  <RibbonButton small icon="aligncenter" label="" title="Align center" active={styleNow().align === 'center'} onClick={() => setStyle({ align: 'center' })} />
+                  <RibbonButton small icon="alignright" label="" title="Align right" active={styleNow().align === 'right'} onClick={() => setStyle({ align: 'right' })} />
+                </div>
+                <div class="rb-row"><RibbonButton small icon="clear" label="Clear format" onClick={clearStyle} /></div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Borders">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <label class="rb-select" title="Border line style"><select value={borderStyle.value} style={{ width: 76 }} disabled={!cellMode()} onChange={(event) => { borderStyle.value = event.currentTarget.value as 'solid'; setStyle({ borderStyle: borderStyle.value }); }}>
+                    <option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option><option value="double">Double</option>
+                  </select></label>
+                  <label class="rb rb-small rb-color" title="Border color"><b class="rb-glyph" style={{ borderBottom: `3px solid ${borderColor.value}` }}>▦</b><span>Color</span><input type="color" value={borderColor.value} disabled={!cellMode()} onInput={(event) => { borderColor.value = event.currentTarget.value; setStyle({ borderColor: borderColor.value }); }} /></label>
+                </div>
+                <div class="rb-row">
+                  <label class="rb-select" title="Apply borders to the selected cells"><select value="" style={{ width: 118 }} disabled={!cellMode()} onChange={(event) => { const v = event.currentTarget.value; if (v === 'all' || v === 'outer' || v === 'none') applyBorders(v); event.currentTarget.value = ''; }}>
+                    <option value="">Borders…</option><option value="all">All borders</option><option value="outer">Outside borders</option><option value="none">No borders</option>
+                  </select></label>
+                </div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Table styles">
+              <div class="rb-row">
+                {(Object.keys(TABLE_STYLES) as TableStyle[]).map((style) => (
+                  <button key={style} class="table-style-button" disabled={!cellMode()} title={`Apply the ${TABLE_STYLES[style].label} table style to the selected cells`} aria-label={`${TABLE_STYLES[style].label} table style`} onMouseDown={(event) => event.preventDefault()} onClick={() => sheetActions.current?.tableStyle(style)}>
+                    <i style={{ background: TABLE_STYLES[style].header }} /><i style={{ background: TABLE_STYLES[style].band }} /><i style={{ background: '#fff' }} /><span>{TABLE_STYLES[style].label}</span>
+                  </button>
+                ))}
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Header">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <RibbonButton small icon="alignleft" label="" title="Align the name left (x.HeaderAlignment)" active={(currentFormat().HeaderAlignment ?? 'left') === 'left'} onClick={() => applyFormat({ HeaderAlignment: null })} />
+                  <RibbonButton small icon="aligncenter" label="" title="Center the name" active={currentFormat().HeaderAlignment === 'center'} onClick={() => applyFormat({ HeaderAlignment: 'center' })} />
+                  <RibbonButton small icon="alignright" label="" title="Align the name right" active={currentFormat().HeaderAlignment === 'right'} onClick={() => applyFormat({ HeaderAlignment: 'right' })} />
+                </div>
+                <div class="rb-row rb-caption">Name alignment</div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Number">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <label class="rb-select" title="Number format (x.NumberFormat)">
+                    <select value={currentFormat().NumberFormat ?? 'general'} style={{ width: 92 }} onChange={(event) => applyFormat({ NumberFormat: event.currentTarget.value as VariableFormat['NumberFormat'] })}>
+                      <option value="general">General</option><option value="number">Number</option><option value="percent">Percent</option><option value="scientific">Scientific</option>
+                    </select>
+                  </label>
+                  <RibbonButton small glyph="+" label="" title="More decimal places (x.Decimals)" onClick={() => applyFormat({ Decimals: Math.min(12, (currentFormat().Decimals ?? defaultDecimals(currentFormat())) + 1) })} />
+                  <RibbonButton small glyph="-" label="" title="Fewer decimal places" onClick={() => applyFormat({ Decimals: Math.max(0, (currentFormat().Decimals ?? defaultDecimals(currentFormat())) - 1) })} />
+                </div>
+                <div class="rb-row">
+                  <label class="rb-check" title="Line numbers up on the decimal point (x.AlignDecimal)"><input type="checkbox" checked={currentFormat().AlignDecimal === true} onChange={(event) => applyFormat({ AlignDecimal: event.currentTarget.checked ? true : null })} /> Align decimals</label>
+                </div>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Variable">
+              <div class="rb-stack">
+                <label class="rb-field">Symbol <input key={`sym-${selectedNodeIds()[0] ?? ''}`} defaultValue={selectedSymbol()} disabled={!selectedSymbol()} aria-label="Variable symbol" onKeyDown={(event) => { if (event.key === 'Enter') { event.currentTarget.blur(); } else if (event.key === 'Escape') { event.currentTarget.value = selectedSymbol(); event.currentTarget.blur(); } }} onBlur={(event) => renameSelected(event.currentTarget.value, event.currentTarget)} /></label>
+                <label class="rb-field">Unit <input key={`unit-${selectedNodeIds()[0] ?? ''}`} defaultValue={currentFormat().Unit ?? ''} disabled={!selectedSymbol()} aria-label="Unit" placeholder="m/s" onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} onBlur={(event) => { const unit = event.currentTarget.value.trim(); if (unit !== (currentFormat().Unit ?? '')) applyFormat({ Unit: unit || null }); }} /></label>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Variables">
+              <RibbonButton icon="plus" label="New variable" onClick={() => { newVariable(); }} />
+              <RibbonButton icon="trash" label="Delete variable" onClick={deleteVariable} />
+            </RibbonGroup>
+            <RibbonGroup label="Analyze">
+              <FunctionMenu functions={['sum', 'mean', 'median', 'std', 'min', 'max', 'cumsum', 'sqrt', 'abs']} onPick={applyFunction} />
+              <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'Insert' && <>
+            <RibbonGroup label="Data">
+              <RibbonButton icon="plus" label="Variable" onClick={() => { newVariable(); }} />
+              <RibbonButton icon="sigma" label="Equation" onClick={focusEquation} title="Type a definition with the visual equation editor" />
+              <RibbonButton icon="csvin" label="CSV" onClick={() => csvInputRef.current?.click()} />
+            </RibbonGroup>
+            <RibbonGroup label="Functions">
+              <FunctionMenu functions={FUNCTION_REFERENCE.filter((item) => /^[a-z]+$/.test(item.name) && item.signature.endsWith('(x)')).map((item) => item.name)} onPick={applyFunction} />
+            </RibbonGroup>
+            <RibbonGroup label="Charts">
+              <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'View' && <>
+            <RibbonGroup label="Views">
+              {(['text', 'nodes', 'sheet'] as const).map((id) => (
+                <RibbonButton key={id} icon={PANE_ICONS[id]} label={PANE_LABELS[id]} active={isVisible(id)} title={`Show or hide the ${PANE_LABELS[id]} view (Ctrl+click on the bottom bar selects several)`} onClick={() => selectPane(id, true)} />
+              ))}
+            </RibbonGroup>
+            <RibbonGroup label="Node canvas">
+              <RibbonButton icon="fit" label="Fit" onClick={() => { showPane('nodes'); window.setTimeout(fitView, 30); }} />
+              <RibbonButton icon="zoomin" label="Zoom in" onClick={() => { viewport.value = { ...viewport.value, scale: Math.min(1.7, viewport.value.scale + 0.1) }; }} />
+              <RibbonButton icon="zoomout" label="Zoom out" onClick={() => { viewport.value = { ...viewport.value, scale: Math.max(0.42, viewport.value.scale - 0.1) }; }} />
+              <RibbonButton icon="reset" label="Reset" onClick={() => { viewport.value = initialViewport; }} />
+            </RibbonGroup>
+            <RibbonGroup label="Theme">
+              <label class="rb-select" title="Worksheet colors"><select value={prefs.value.theme} style={{ width: 120 }} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
+                <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option>
+              </select></label>
+            </RibbonGroup>
+            <RibbonGroup label="Graphs">
+              <RibbonButton icon="chart" label="Graph settings" active={graphOpen.value} onClick={() => { if (graphOpen.value) closeGraph(); else openGraph(); }} />
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'Help' && <>
+            <RibbonGroup label="Reference">
+              <RibbonButton icon="help" label="Syntax" onClick={() => { openPane('help'); }} />
+              <RibbonButton icon="book" label="Functions" onClick={() => { openPane('help'); window.setTimeout(() => document.getElementById('help-functions')?.scrollIntoView(), 30); }} />
+            </RibbonGroup>
+            <RibbonGroup label="About">
+              <div class="about-box">Sailway {APP_VERSION}<br />The text is the source of truth; Sheet and Nodes are live views of it.</div>
+            </RibbonGroup>
+          </>}
+        </div>
+      )}
+
+      <main
+        ref={shellRef}
+        class="workspace-shell panes"
+        style={{ '--output-width': `${outputWidth.value}px` }}
+      >
+        <section
+          class={`canvas-stage ${paneProps('nodes').hiddenClass} ${panning.value ? 'panning' : ''}`}
+          style={paneProps('nodes').style}
+          ref={stageRef}
+          onPointerDown={startPan}
+          onWheel={zoomAt}
+          aria-label="Node graph canvas"
+        >
+          <div class="canvas-grid" />
+          <div class="scene" style={viewStyle}>
+            <svg class="wire-layer" width="4200" height="3200" aria-hidden="true">
+              {workspace.wires.map((wire, wireIndex) => (
+                (() => {
+                  const source = workspace.nodes.find((node) => node.id === wire.from.nodeId);
+                  const target = workspace.nodes.find((node) => node.id === wire.to.nodeId);
+                  const internal = source?.groupId !== undefined && source.groupId === target?.groupId;
+                  if (internal) return null;
+                  const from = portPoint(visual, wire.from, 'output');
+                  const to = portPoint(visual, wire.to, 'input');
+                  const sourceVisual = visual.find((item) => item.members.some((member) => member.id === wire.from.nodeId));
+                  const targetVisual = visual.find((item) => item.members.some((member) => member.id === wire.to.nodeId));
+                  if (!from || !to || !sourceVisual || !targetVisual) return null;
+                  const gradientId = `wire-gradient-${wireIndex}`;
+                  return (
+                <g key={wire.id}>
+                <defs>
+                  <linearGradient id={gradientId} data-wire-gradient={wire.id} gradientUnits="userSpaceOnUse" x1={from.x} y1={from.y} x2={to.x} y2={to.y}>
+                    <stop offset="0%" stop-color={portColor(sourceVisual, wire.from, 'output')} />
+                    <stop offset="100%" stop-color={portColor(targetVisual, wire.to, 'input')} />
+                  </linearGradient>
+                </defs>
+                <path
+                  class="wire"
+                  stroke={`url(#${gradientId})`}
+                  data-wire-id={wire.id}
+                  d={wirePath(from, to)}
+                  onClick={() => {
+                    try { store.disconnect(wire.id); operationError.value = ''; }
+                    catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+                  }}
+                />
+                </g>
+                  );
+                })()
+              ))}
+              {wireDraft.value && (
+                <path class="wire wire-draft" d={wireDraft.value.direction === 'output'
+                  ? wirePath(portPoint(visual, wireDraft.value.port, 'output'), wireDraft.value.point)
+                  : wirePath(wireDraft.value.point, portPoint(visual, wireDraft.value.port, 'input'))} />
+              )}
+            </svg>
+
+            {snapPreview.value && store.parseError.value === null && (
+              <div
+                class="snap-ghost"
+                style={{
+                  left: snapPreview.value.position.x,
+                  top: snapPreview.value.position.y,
+                  width: workspace.nodes.find((node) => node.id === snapPreview.value?.nodeId)?.size.width,
+                  height: workspace.nodes.find((node) => node.id === snapPreview.value?.nodeId)?.size.height,
+                }}
+              />
+            )}
+
+            {visual.map((visualNode) => {
+              const node = visualNode.members[0];
+              const grouped = visualNode.members.length > 1;
+              const group = workspace.groups.find((item) => item.id === node.groupId);
+              const label = group?.name ?? group?.calculatorAlias ?? node.calculatorCommand?.name ?? node.calculatorCommand?.alias ?? node.title;
+              const renderPort = ({ node: owner, cell }: { node: GraphNode; cell: CellModel }, direction: 'input' | 'output') => {
+                const ref = { nodeId: owner.id, cellId: cell.id };
+                const active = wireDraft.value?.direction === direction && wireDraft.value.port.nodeId === owner.id && wireDraft.value.port.cellId === cell.id;
+                return (
+                  <button
+                    key={`${owner.id}-${cell.id}`}
+                    class={`port ${direction}-port ${active ? 'port-active' : ''} ${wireDraft.value && wireDraft.value.direction !== direction ? 'port-ready' : ''}`}
+                    style={{ backgroundColor: portColor(visualNode, ref, direction) }}
+                    data-port-direction={direction}
+                    data-node-id={owner.id}
+                    data-cell-id={cell.id}
+                    aria-label={`${direction === 'input' ? 'Input dependency' : 'Output'} ${owner.title}.${cell.name}`}
+                    title={`${direction === 'input' ? 'Dependency' : 'Output'}: ${owner.title}.${cell.name}`}
+                    onPointerDown={(event) => {
+                      if (event.button !== 0) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const point = portPoint(visual, ref, direction);
+                      if (point) wireDraft.value = { port: ref, direction, point };
+                    }}
+                    onPointerUp={() => { connectPorts(ref, direction); }}
+                  />
+                );
+              };
+              return (
+              <article
+                class={`node-card ${grouped ? 'node-grouped' : ''} ${visualNode.members.some((member) => member.id === selectedVar.value || member.canonicalId === selectedVar.value) ? 'node-selected' : ''}`}
+                key={visualNode.id}
+                data-node-id={node.id}
+                style={{ left: visualNode.position.x, top: visualNode.position.y, width: visualNode.width, minHeight: visualNode.height }}
+              >
+                <header class="node-header" onPointerDown={(event) => { selectedVar.value = node.canonicalId ?? node.id; startDrag(node, event.currentTarget.parentElement as HTMLElement, event); }}>
+                  <span class="node-drag-grip" aria-hidden="true">⠿</span>
+                  <span class="node-title"><EditableName dragThrough value={label} kind="node" onSave={(name) => rename('node', node.id, name)} /></span>
+                  <span class="node-type">{grouped ? `${visualNode.members.length} variables` : node.id}</span>
+                  <button class="node-action" title={visualNode.collapsed ? 'Expand' : 'Collapse'} aria-label={visualNode.collapsed ? 'Expand node' : 'Collapse node'} onPointerDown={(event) => event.stopPropagation()} onClick={() => applyFormat({ Collapsed: visualNode.collapsed ? null : true })}>{visualNode.collapsed ? '▸' : '▾'}</button>
+                  <button class="node-action node-delete" title="Delete node" aria-label={`Delete ${visualNode.members.map((member) => member.title).join(', ')}`} onPointerDown={(event) => event.stopPropagation()} onClick={() => requestDelete(visualNode.members.map((member) => member.id))}>×</button>
+                </header>
+                <div class="node-ports input-ports">{visualNode.inputs.map((port) => renderPort(port, 'input'))}</div>
+                <div class="node-ports output-ports">{visualNode.outputs.map((port) => renderPort(port, 'output'))}</div>
+                <div class="node-columns">
+                  {visualNode.members.flatMap((member) => member.outputs.map((cell) => (
+                  <section class="node-column output-column" key={`${member.id}-${cell.id}`} style={{ flex: `${member.size.width / member.outputs.length} 1 0` }}>
+                    <div class="column-heading">
+                      <span class="column-name"><EditableName value={cell.name} kind="variable" color={portColor(visualNode, { nodeId: member.id, cellId: cell.id }, 'output')} onSave={(name) => rename('variable', member.id, name)} /></span>
+                      {grouped && <button class="node-action" title={`Ungroup ${member.title}`} aria-label={`Ungroup ${member.title}`} onClick={() => {
+                        try { store.ungroupNode(member.id); operationError.value = ''; }
+                        catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+                      }}>↗</button>}
+                    </div>
+                      <div class="grid-row" style={{ minHeight: visualNode.collapsed ? 30 : cellRowHeight(cell) }}>
+                        <div class="cell-content">
+                        <FormulaInput
+                          cell={cell}
+                          onHistoryBreak={() => store.breakHistoryGroup()}
+                          onEdit={(formula, group) => {
+                            try { store.setCellFormula(member.id, cell.id, formula, undefined, group ? `${member.id}:${cell.id}:${group}` : undefined); operationError.value = ''; }
+                            catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
+                          }}
+                        />
+                        <ValueGrid
+                          preview={resizePreview.value?.nodeId === member.id && resizePreview.value.cellId === cell.id ? resizePreview.value : null}
+                          resizable={!visualNode.collapsed && isIndependentLiteral(member)}
+                          onResizeStart={(axis, event, grid) => startResize(member, cell, axis, event, grid)}
+                          value={cell.value}
+                          format={member.format}
+                          collapsed={visualNode.collapsed}
+                          onExpand={() => applyFormat({ Collapsed: null })}
+                          onEdit={isLiteralCell(cell)
+                            ? (row, column, input) => editGridValue(member.id, cell.id, cell.value, row, column, input)
+                            : undefined}
+                        />
+                        </div>
+                        {cell.error && <span class="cell-error" role="img" aria-label={`Invalid formula: ${cell.error}`} title={cell.error}>!</span>}
+                      </div>
+                      {(member.source === 'calculator' || member.source === 'calculator-view') && member.inputs.length === 1 && member.inputs[0].id === 'arg-self' && member.parameters === undefined && !visualNode.collapsed && (
+                        <AppendRow store={store} node={member} cell={cell} />
+                      )}
+                  </section>
+                  )))}
+                </div>
+              </article>
+              );
+            })}
+            {(workspace.plots ?? []).map((plot) => (
+              <GraphView key={plot.id} store={store} plotId={plot.id} scale={viewport.value.scale} onSelect={() => { selectedVar.value = null; }} onSettings={openGraph} />
+            ))}
+          </div>
+          <div class="canvas-toolbar">
+            <button title="Zoom out" onClick={() => { viewport.value = { ...viewport.value, scale: Math.max(0.42, viewport.value.scale - 0.1) }; }}>−</button>
+            <span>{Math.round(viewport.value.scale * 100)}%</span>
+            <button title="Zoom in" onClick={() => { viewport.value = { ...viewport.value, scale: Math.min(1.7, viewport.value.scale + 0.1) }; }}>＋</button>
+            <span class="toolbar-separator" />
+            <button title="Reset canvas view" onClick={() => { viewport.value = initialViewport; }}>⌂</button>
+          </div>
+          {snapPreview.value && store.parseError.value === null && <div class="snap-hint">Release to merge grids</div>}
+          {!isVisible('text') && (operationError.value || store.parseError.value) && (
+            <div class="canvas-error" role="alert">{operationError.value || store.parseError.value}</div>
+          )}
+        </section>
+        <div class={`sheet-pane ${paneProps('sheet').hiddenClass}`} style={paneProps('sheet').style}>
+          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
+          <div class="sheet-graphs">
+            {(workspace.plots ?? []).map((plot) => (
+              <GraphView key={`sheet-${plot.id}`} store={store} plotId={plot.id} scale={1} onSelect={() => { selectedVar.value = null; }} onSettings={openGraph} />
+            ))}
+          </div>
+        </div>
+        {graphOpen.value && <div class={`graph-pane ${paneProps('graph').hiddenClass}`} style={paneProps('graph').style}><GraphPanel store={store} onClose={closeGraph} /></div>}
+
+        {visiblePanes().map((id, index, list) => index < list.length - 1 && (
+          <div
+            key={`divider-${id}`}
+            class="pane-divider"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={`Resize ${PANE_LABELS[id]} and ${PANE_LABELS[list[index + 1]]}`}
+            style={{ order: paneOrder.value.indexOf(id) * 2 + 1 }}
+            onPointerDown={(event) => startDivider(id, list[index + 1], event as PointerEvent)}
+            onPointerMove={(event) => moveDivider(event as PointerEvent)}
+            onPointerUp={endDivider}
+            onPointerCancel={endDivider}
+            onDblClick={() => { paneWeights.value = { ...paneWeights.value, ...DEFAULT_WEIGHTS }; localStorage.setItem(WEIGHT_KEY, JSON.stringify(paneWeights.value)); }}
+            title="Drag to resize; double-click to reset the widths"
+          />
+        ))}
+      <div class={`info-pane home-pane ${paneProps('home').hiddenClass}`} style={paneProps('home').style}>
+        <HomeView
+          hasDocument
+          documentName={files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}
+          unsaved={store.hasUnsavedChanges}
+          variables={visual.length}
+          files={recents.value}
+          startOnHome={prefs.value.startOnHome}
+          onStartOnHome={(value) => setPreferences({ ...prefs.value, startOnHome: value })}
+          onBack={() => selectPane('text', false)}
+          onBlank={newWorkspace}
+          onTemplate={openTemplate}
+          onBrowse={() => void chooseFile()}
+          onImportCsv={() => csvInputRef.current?.click()}
+          onOpen={(file) => void openRecent(file)}
+          onPin={(file) => updateRecents(recents.value.map((item) => item.id === file.id ? { ...item, pinned: !item.pinned } : item))}
+          onRemove={(file) => void removeRecent(file)}
+        />
+      </div>
+      {prefsOpen.value && (
+        <div class={`info-pane prefs-pane ${paneProps('prefs').hiddenClass}`} style={paneProps('prefs').style}>
+          <section class="info-body" aria-labelledby="prefs-title">
+            <div class="help-header">
+              <div><div class="panel-kicker">SAVED ON THIS COMPUTER</div><h2 id="prefs-title">Preferences</h2></div>
+              <button class="panel-collapse" onClick={() => closePane('prefs')} aria-label="Close preferences">×</button>
+            </div>
+            <div class="help-content">
+              <h3>Startup</h3>
+              <label class="check-row"><input type="checkbox" checked={prefs.value.startOnHome} onChange={(event) => setPreferences({ ...prefs.value, startOnHome: event.currentTarget.checked })} /> Open on the Home page</label>
+              <h3>Appearance</h3>
+              {([['system', 'Match system'], ['light', 'Light worksheet'], ['dark', 'Dark worksheet']] as const).map(([value, text]) => (
+                <label class="check-row" key={value}><input type="radio" name="theme" checked={prefs.value.theme === value} onChange={() => setPreferences({ ...prefs.value, theme: value })} /> {text}</label>
+              ))}
+              <h3>Deleting a node with several variables</h3>
+              {([['ask', 'Ask every time'], ['node', 'Delete only the node (keep the variables)'], ['variables', 'Delete the node and all its variables']] as const).map(([value, text]) => (
+                <label class="check-row" key={value}><input type="radio" name="delete-behavior" checked={prefs.value.deleteGroupBehavior === value} onChange={() => setPreferences({ ...prefs.value, deleteGroupBehavior: value })} /> {text}</label>
+              ))}
+              <h3 class="project-setting">This project</h3>
+              <p class="pref-note">Saved in the workspace file as an <code>AngleMode("…")</code> line at the top. You can also call it again further down to switch units for the lines after it.</p>
+              <div class="pref-title">Angle unit</div>
+              <AngleChoice store={store} name="angle-prefs" onError={fail} />
+            </div>
+          </section>
+        </div>
+      )}
+      {helpOpen.value && (
+        <div class={`info-pane help-pane ${paneProps('help').hiddenClass}`} style={paneProps('help').style}>
+          <section class="info-body" aria-labelledby="help-title">
+            <div class="help-header">
+              <div><div class="panel-kicker">QUICK REFERENCE</div><h2 id="help-title">Syntax &amp; controls</h2></div>
+              <button class="panel-collapse" onClick={() => closePane('help')} aria-label="Close help">×</button>
+            </div>
+            <div class="help-content">
+              <h3>Write a workspace</h3>
+              <pre><code>{`x = [1, 2, 3]
+y = [4, 5, 6]
+f = x + y
+square(t) = t^2`}</code></pre>
+              <p>Type one expression per line. Define variables and functions before using them. Each definition starts as a node, and references create dependency wires. One-dimensional vectors display vertically; <code>[[1, 2, 3]]</code> is a row vector. Use the separate Type here box for visual equation entry.</p>
+              <h3>Automatic layout</h3>
+              <p>Use <code>Node(x, y, pos=(2, 5), size=(400, 200))</code> to group and place variables. Without position or size, a deterministic horizontal DAG layout infers them. Explicit geometry is preserved.</p>
+              <h3>Graphs</h3>
+              <pre><code>{`x = [1, 2, 3]
+y = [2, 4, 6]
+z = [3, 6, 9]
+G = Graph(y, Series(z, "Second", "#0073d4"), x=x)`}</code></pre>
+              <p>Open Graphs to create and configure a plot. Choose a chart type, axes, series and appearance; all settings are saved in the Graph statement. Drag a graph header or its lower-right corner to move or resize it.</p>
+              <h3>Sheet</h3>
+              <ul>
+                <li>Each variable is a bordered block: its name on top, its values below. Type in any cell to edit, Enter/Tab to move, F2 to edit in place, Delete to clear.</li>
+                <li>Drag a block by its name to move it to any cell; the spot is saved as <code>x.Column</code> and <code>x.Row</code>. Type a name or values into any empty cell to start a new variable there.</li>
+                <li>Start an entry with <code>=</code> (for example <code>=x*2</code>) to give the whole variable a formula; computed columns are shaded.</li>
+                <li>Copy and paste work with Excel (tab-separated); pasting into empty columns creates new variables.</li>
+                <li>The Name box accepts a cell like <code>B3</code> or a variable name.</li>
+              </ul>
+              <h3>Angle unit</h3>
+              <pre><code>{`AngleMode("degrees")
+x = sin(30)`}</code></pre>
+              <p>The first line sets radians or degrees for trigonometry (<code>sin</code>, <code>cos</code>, <code>asin</code>, <code>atan2</code> and friends). Call it again further down to switch for the lines after it. Preferences edits that first line for you.</p>
+              <h3>Formatting (MATLAB-style properties)</h3>
+              <pre><code>{`x.FontWeight = "bold"
+x.FontAngle = "italic"
+x.FontUnderline = true
+x.Color = "#c00000"
+x.BackgroundColor = "#fff2cc"
+x.HorizontalAlignment = "center"
+x.FontSize = 14
+x.Collapsed = true
+x.NumberFormat = "number"      # general, number, percent, scientific
+x.Decimals = 2
+x.AlignDecimal = true
+x.Unit = "m/s"
+x.HeaderAlignment = "center"   # the name, independent of the values
+x.Column = 3                    # sheet position
+x.Row = 1`}</code></pre>
+              <h3>Cell decoration (sheet)</h3>
+              <pre><code>{`Format("B2:D5", FontWeight="bold", BackgroundColor="#fff2cc", Borders="TRBL")
+ColumnWidth(3, 140)`}</code></pre>
+              <p>With the Sheet visible, the Home ribbon (font, color, fill, alignment, borders and table styles) decorates the selected cells and writes <code>Format</code> lines. Without it, the ribbon decorates the selected variable instead. <code>Borders</code> is made of the letters T, R, B, L. Drag a column letter's right edge to set its width; double-click it to reset. Ctrl+B, Ctrl+I and Ctrl+U work in the sheet.</p>
+              <p>The Home ribbon writes these lines for you; you can also type them. Typing <code>name = expr</code> in a variable's expression box renames the variable to <code>name</code>; a leading <code>=</code> is ignored.</p>
+              <h3 id="help-functions">Functions</h3>
+              <input class="function-search" type="search" placeholder="Search every function (for example mean, stdev, matrix)" value={fnQuery.value} onInput={(event) => { fnQuery.value = event.currentTarget.value; }} aria-label="Search functions" />
+              <table class="function-table"><tbody>
+                {(() => {
+                  const q = fnQuery.value.trim().toLowerCase();
+                  const rows = [
+                    ...FUNCTION_HELP.map((item) => ({ key: `s-${item.names[0]}`, names: item.names.join(' '), signature: item.signature, text: item.description })),
+                    ...FUNCTION_REFERENCE.map((item) => ({ key: `r-${item.name}`, names: item.name, signature: item.signature, text: item.summary })),
+                    ...(q ? mathFunctionHelp().map((item) => ({ key: `m-${item.names[0]}`, names: item.names.join(' '), signature: item.signature, text: item.description })) : []),
+                  ].filter((row) => !q || `${row.names} ${row.signature} ${row.text}`.toLowerCase().includes(q));
+                  return rows.length ? rows.slice(0, 200).map((row) => <tr key={row.key}><td><code>{row.signature}</code></td><td>{row.text}</td></tr>) : <tr><td colSpan={2}>No function matches "{fnQuery.value}".</td></tr>;
+                })()}
+              </tbody></table>
+              <h3>Canvas controls</h3>
+              <ul>
+                <li>Use New, Open (Ctrl/Cmd+O), and Save (Ctrl/Cmd+S) for local workspaces. Unsaved changes prompt before replacing or closing a workspace.</li>
+                <li>Undo and Redo also work with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Ctrl/Cmd+C copies selected text.</li>
+                <li>Drag empty space to pan; use the wheel or bottom controls to zoom.</li>
+                <li>Drag a node header to move it, or use its lower-right corner to resize it. Drop nodes together to combine their variables; use ↗ above a variable to separate it.</li>
+                <li>Drag between an input and output notch in either direction. Reconnecting an input replaces that symbol in its formula; the new source must be defined first.</li>
+                <li>Colored notches identify input and output positions. Internal dependencies remain connected without visible wires.</li>
+                <li>Edit plain-text formulas in cells. Changes recalculate downstream nodes.</li>
+                <li>Click a node title or variable label to rename it. Drag the separators to resize the text and output panels.</li>
+                <li>Edit or paste Sailway Text in the left panel to reconstruct the canvas. Line results appear to its right.</li>
+              </ul>
+            </div>
+            <div class="help-footer"><span>SAILWAY TEXT</span><span>Round-trip, editable workspace</span></div>
+          </section>
+        </div>
+      )}
+        <aside class={`text-panel ${paneProps('text').hiddenClass}`} id="text-panel" style={paneProps('text').style}>
+          <div class={`text-layout ${entryCollapsed.value ? 'entry-collapsed' : ''}`}>
+          <div class="text-side">
+          <div class="panel-top">
+            <div>
+              <div class="panel-kicker">WORKSPACE SOURCE</div>
+              <h2>Sailway Text</h2>
+            </div>
+            <button class="panel-collapse entry-toggle" onClick={toggleEntry} aria-expanded={!entryCollapsed.value} aria-label={entryCollapsed.value ? 'Show the formula box' : 'Collapse the formula box'} title={entryCollapsed.value ? 'Show the formula box' : 'Collapse the formula box'}><span class="entry-chevron" aria-hidden="true" /></button>
+          </div>
+          <div class="equation-entry">
+            <label for="equation-input">Type here</label>
+            <div class="equation-entry-row">
+              <math-field
+                id="equation-input"
+                aria-label="Type an equation"
+                ref={(element: Element | null) => { equationRef.current = element as typeof equationRef.current; }}
+                onKeyDown={(event: KeyboardEvent) => {
+                  if (event.key === 'Enter') { event.preventDefault(); addEquation(); }
+                }}
+              />
+              <button onClick={addEquation} title="Add equation">Add</button>
+            </div>
+            <small>Enter a definition, then press Enter</small>
+          </div>
+          <div class="angle-setting">
+            <span>Angles in this project</span>
+            <AngleChoice store={store} name="angle-side" onError={fail} />
+          </div>
+          {store.parseError.value && (
+            <div class="parse-error" role="alert">
+              <span class="error-mark">!</span>
+              <div><strong>Workspace validation failed</strong><p>{store.parseError.value}</p></div>
+            </div>
+          )}
+          {operationError.value && (
+            <div class="parse-error" role="alert">
+          <span class="error-mark">!</span>
+          <div><strong>Canvas action failed</strong><p>{operationError.value}</p></div>
+            </div>
+          )}
+          <div class="panel-footer">
+            <span>{visual.length} nodes <b>·</b> {wireCount} wires</span>
+          </div>
+          <button class="syntax-link" onClick={() => { openPane('help'); }}>Open syntax reference <span>↗</span></button>
+          </div>
+          <div class="text-main">
+          <div class="editor-toolbar">
+            <span class="file-tab">{files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}{store.hasUnsavedChanges ? ' •' : ''}</span>
+            <button class="editor-mode editor-mode-btn" title={outputCollapsed.value ? 'Show the output column' : 'Collapse the output column'} onClick={() => { outputCollapsed.value = !outputCollapsed.value; }}>OUTPUT {outputCollapsed.value ? '▸' : '▾'}</button>
+          </div>
+          <div class={`editor-wrap ${outputCollapsed.value ? 'output-collapsed' : ''}`} ref={editorWrapRef}>
+            <div class="line-numbers" aria-hidden="true">
+              {editorText.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}
+            </div>
+            <textarea
+              class="workspace-editor"
+              spellcheck={false}
+              wrap="off"
+              aria-label="Sailway workspace text"
+              placeholder={'x = [1, 2, 3]\ny = [4, 5, 6]\nf = x + y'}
+              value={editorText}
+              onInput={(event) => {
+                const input = event.currentTarget;
+                let text = input.value;
+                if (!text.endsWith('\n')) {
+                  const start = input.selectionStart;
+                  const end = input.selectionEnd;
+                  const direction = input.selectionDirection;
+                  text += '\n';
+                  input.value = text;
+                  input.setSelectionRange(start, end, direction);
+                }
+                store.replaceFromText(text, typingGroup(event, 'editor'));
+              }}
+              onBlur={() => store.breakHistoryGroup()}
+              onPointerDown={() => store.breakHistoryGroup()}
+              onKeyDown={(event) => {
+                if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) store.breakHistoryGroup();
+              }}
+              onScroll={(event) => {
+                const gutter = event.currentTarget.parentElement?.querySelector<HTMLElement>('.line-numbers');
+                if (gutter) gutter.scrollTop = event.currentTarget.scrollTop;
+                const output = event.currentTarget.parentElement?.querySelector<HTMLElement>('.line-outputs');
+                if (output) output.scrollTop = event.currentTarget.scrollTop;
+              }}
+            />
+            <div
+              class="output-separator"
+              role="separator"
+              tabIndex={0}
+              aria-label="Resize line output column"
+              aria-controls="line-outputs"
+              aria-orientation="vertical"
+              aria-valuemin={80}
+              aria-valuemax={outputMax()}
+              aria-valuenow={outputWidth.value}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                if (!event.currentTarget.hasPointerCapture(event.pointerId) || !editorWrapRef.current) return;
+                const width = editorWrapRef.current.getBoundingClientRect().right - event.clientX;
+                if (width < 50) outputCollapsed.value = true;
+                else { outputCollapsed.value = false; outputWidth.value = clampOutput(width); }
+              }}
+              onKeyDown={(event) => {
+                const next = event.key === 'ArrowLeft' ? outputWidth.value + 10
+                  : event.key === 'ArrowRight' ? outputWidth.value - 10
+                    : event.key === 'Home' ? outputMax() : event.key === 'End' ? 80 : null;
+                if (next !== null) { event.preventDefault(); outputWidth.value = clampOutput(next); }
+              }}
+            />
+            <div class="line-outputs" id="line-outputs" aria-label="Line outputs">
+              {editorText.split('\n').map((_, index) => {
+                const output = outputsByLine.get(index + 1);
+                return <div class={`line-output ${output?.error ? 'line-output-error' : ''}`} key={index} title={output?.error || output?.text || undefined}>
+                  {output?.error && <span class="line-output-error-mark" aria-label="Error">!</span>}
+                  {output?.text || output?.error || '\u00a0'}
+                </div>;
+              })}
+            </div>
+          </div>
+          </div>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="statusbar">
+        <div class="sheet-tabs" role="tablist" aria-label="Views">
+          {paneOrder.value.filter((id) => !TRANSIENT.includes(id) || isOpen(id)).map((id) => {
+            const selected = paneSelected.value.includes(id);
+            const pinned = panePinned.value.includes(id);
+            const shown = isVisible(id);
+            return (
+              <div
+                key={id}
+                class={`pane-tab ${shown ? 'tab-active' : ''} ${selected ? 'tab-selected' : ''} ${dropPane.value === id ? 'tab-drop' : ''}`}
+                role="tab"
+                aria-selected={shown}
+                draggable
+                onDragStart={(event) => { dragPane.current = id; event.dataTransfer?.setData('text/plain', id); if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'; }}
+                onDragOver={(event) => { if (dragPane.current && dragPane.current !== id) { event.preventDefault(); dropPane.value = id; } }}
+                onDragLeave={() => { if (dropPane.value === id) dropPane.value = null; }}
+                onDrop={(event) => { event.preventDefault(); if (dragPane.current) movePane(dragPane.current, id); dragPane.current = null; dropPane.value = null; }}
+                onDragEnd={() => { dragPane.current = null; dropPane.value = null; }}
+              >
+                <button class="pane-tab-main" onClick={(event) => selectPane(id, event.ctrlKey || event.metaKey || event.shiftKey)} title="Click to show only this view; Ctrl+click to add or remove it. Drag to reorder.">
+                  <Icon name={PANE_ICONS[id]} size={14} />{PANE_LABELS[id]}
+                </button>
+                {!TRANSIENT.includes(id) && <button class={`pane-pin ${pinned ? 'pinned' : ''}`} aria-pressed={pinned} title={pinned ? 'Unpin' : 'Pin so it stays visible'} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${PANE_LABELS[id]}`} onClick={() => togglePin(id)}><Icon name="pin" size={12} /></button>}
+                {TRANSIENT.includes(id) && <button class="pane-pin pane-close" title={`Close ${PANE_LABELS[id]}`} aria-label={`Close ${PANE_LABELS[id]}`} onClick={() => closePane(id)}><Icon name="clear" size={12} /></button>}
+              </div>
+            );
+          })}
+        </div>
+        <div class={`status-message ${store.parseError.value || operationError.value ? 'status-error' : ''}`} role="status">
+          {operationError.value || store.parseError.value || notice.value || (store.hasUnsavedChanges ? 'Unsaved changes' : 'Ready')}
+          {(operationError.value) && <button class="status-dismiss" title="Dismiss" onClick={() => { operationError.value = ''; }}>×</button>}
+        </div>
+        <div class="status-right">{visual.length} variables · {wireCount} links{isVisible('nodes') ? ` · ${Math.round(viewport.value.scale * 100)}%` : ''}</div>
+      </footer>
+
+      {pending.value && (
+        <div class="document-dialog-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') pending.value = null; }}>
+          <div class="document-dialog" role="dialog" aria-modal="true" aria-labelledby="save-dialog-title">
+            <h2 id="save-dialog-title">Save changes to {files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}?</h2>
+            <p>Your changes will be lost if you do not save them.</p>
+            <footer>
+              <button autoFocus onClick={() => { pending.value = null; }}>Cancel</button>
+              <button onClick={() => { const action = pending.value!.run; pending.value = null; void action(); }}>Don’t Save</button>
+              <button class="primary" onClick={() => { const action = pending.value!.run; void (async () => { await saveFile(); if (!store.hasUnsavedChanges) { pending.value = null; await action(); } })(); }}>Save</button>
+            </footer>
+          </div>
+        </div>
+      )}
+      {missing.value && (
+        <div class="document-dialog-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') missing.value = null; }}>
+          <div class="document-dialog" role="dialog" aria-modal="true" aria-labelledby="missing-dialog-title">
+            <h2 id="missing-dialog-title">Can’t find {missing.value.name}</h2>
+            <p>The file was moved, renamed or deleted, or this browser can no longer open it by itself. Locate it to open it again, or remove it from the list.</p>
+            <footer>
+              <button autoFocus onClick={() => { missing.value = null; }}>Cancel</button>
+              <button onClick={() => { void removeRecent(missing.value!); missing.value = null; }}>Remove from List</button>
+              <button class="primary" onClick={() => { const old = missing.value!; missing.value = null; void removeRecent(old); void chooseFile(); }}>Locate File</button>
+            </footer>
+          </div>
+        </div>
+      )}
+      {deleteDialog.value && (
+        <div class="modal-backdrop" onClick={() => { deleteDialog.value = null; }}>
+          <section class="help-modal small-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}>
+            <div class="help-header"><div><div class="panel-kicker">DELETE</div><h2 id="delete-title">Delete this node?</h2></div></div>
+            <div class="help-content">
+              <p>This node holds {deleteDialog.value.length} variables. Delete only the node (the variables stay, each in its own node), or delete the node and all of its variables?</p>
+              <label class="check-row"><input type="checkbox" id="delete-remember" /> Don't ask again (change this later in Preferences)</label>
+            </div>
+            <div class="dialog-actions">
+              <button onClick={() => { deleteDialog.value = null; }}>Cancel</button>
+              {([['node', 'Delete node only'], ['variables', 'Delete node and variables']] as const).map(([mode, text]) => (
+                <button key={mode} class={mode === 'variables' ? 'danger' : 'primary'} onClick={() => {
+                  const ids = deleteDialog.value ?? [];
+                  if ((document.getElementById('delete-remember') as HTMLInputElement | null)?.checked) setPreferences({ ...prefs.value, deleteGroupBehavior: mode });
+                  deleteDialog.value = null;
+                  performDelete(ids, mode);
+                }}>{text}</button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export { App };

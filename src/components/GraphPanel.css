@@ -1,0 +1,24 @@
+.sail-graph-panel { position: absolute; z-index: 8; top: 0; right: 0; width: 320px; max-width: 100%; height: 100%; display: flex; flex-direction: column; background: #fff; color: #202020; border-left: 1px solid #d8d8d8; box-shadow: -3px 0 12px #00000014; font-size: 12px; }
+.sail-graph-panel > header, .sail-graph-view > header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem; }
+.sail-graph-panel > header { padding: 8px 12px; border-bottom: 1px solid #d8d8d8; }
+.sail-graph-panel > header button { border: 0; background: transparent; color: #202020; font-size: 20px; cursor: pointer; }
+.sail-graph-fields { overflow: auto; padding: .5rem; }
+.sail-graph-fields fieldset { display: grid; gap: 7px; min-width: 0; margin: 0 0 9px; border: 1px solid #d8d8d8; }
+.sail-graph-fields legend { color: #706b69; font-weight: 600; }
+.sail-graph-fields label { display: grid; gap: 3px; min-width: 0; }
+.sail-graph-fields input:not([type=checkbox]), .sail-graph-fields select { min-width: 0; width: 100%; height: 27px; padding: 2px 5px; box-sizing: border-box; border: 1px solid #d8d8d8; border-radius: 3px; background: #fff; color: #202020; }
+.sail-graph-fields input[type=color] { padding: 2px; }
+.sail-graph-fields button { padding: 4px 6px; border: 1px solid #d8d8d8; border-radius: 3px; background: #f5f4f3; color: #202020; cursor: pointer; }
+.sail-graph-fields .sail-graph-check { flex-direction: row; align-items: center; }
+.sail-graph-fields .sail-graph-check { display: flex; gap: 6px; }
+.sail-graph-fields .sail-graph-check input { width: auto; accent-color: #0073d4; }
+.sail-graph-row { display: flex; align-items: end; gap: .3rem; }
+.sail-graph-row label { flex: 1; }
+.sail-graph-preview { height: 220px; }
+.sail-plot-figure { position: relative; flex: 1; min-height: 0; width: 100%; height: 100%; }
+.sail-plot-render { width: 100%; height: 100%; }
+.sail-plot-error { color: #a02222; padding: .5rem; }
+.sail-graph-view { position: absolute; display: flex; flex-direction: column; box-sizing: border-box; background: white; border: 1px solid #999; overflow: hidden; }
+.sail-graph-view > header { cursor: move; flex: none; background: #eee; touch-action: none; }
+.sail-graph-view > header button { font-weight: bold; }
+.sail-graph-resize { position: absolute; right: 0; bottom: 0; cursor: nwse-resize; touch-action: none; }

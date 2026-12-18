@@ -1,0 +1,38 @@
+{
+  "name": "sailway",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "oxlint",
+    "test": "node --test tests/*.test.mjs",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.5",
+    "@dagrejs/graphlib": "^2.2.4",
+    "@preact/signals": "^2.3.1",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "js-yaml": "^4.1.0",
+    "mathjs": "^15.3.0",
+    "mathlive": "^0.111.4",
+    "plotly.js-dist-min": "^4.3.0",
+    "preact": "^10.26.4"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/js-yaml": "^4.0.9",
+    "esbuild": "^0.28.2",
+    "oxlint": "^1.98.0",
+    "typescript": "~5.7.2",
+    "vite": "^6.1.0"
+  },
+  "description": "Sailway: a text-first mathematical workspace with a spreadsheet, a node graph and plots over one deterministic model."
+}

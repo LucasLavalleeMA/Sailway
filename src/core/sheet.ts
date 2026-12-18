@@ -1,0 +1,341 @@
+import { format } from 'mathjs';
+import type { CellModel, VariableFormat, Workspace } from './model';
+import { isLiteralCell, valueRows } from './grid';
+
+/**
+ * Pure helpers behind the spreadsheet view. The sheet never owns data: every edit is turned into a
+ * new formula for one variable, and the text editor stays the single source of truth.
+ */
+export interface SheetColumn {
+  /** Unique key: `${nodeId}#${sub}` */
+  key: string;
+  nodeId: string;
+  cellId: string;
+  name: string;
+  cell: CellModel;
+  /** Column index inside a matrix variable (0 for scalars and vectors). */
+  sub: number;
+  /** Number of sheet columns the variable spans. */
+  span: number;
+  /** True when every value is a typed-in literal that can be edited cell by cell. */
+  literal: boolean;
+  shape: 'scalar' | 'vector' | 'matrix';
+  rowCount: number;
+  values: unknown[];
+  format?: VariableFormat;
+  /** Absolute sheet position (0-based) of this column; the variable's name cell is at gridRow. */
+  gridCol: number;
+  gridRow: number;
+}
+
+export function columnLetter(index: number): string {
+  let n = index, out = '';
+  do { out = String.fromCharCode(65 + (n % 26)) + out; n = Math.floor(n / 26) - 1; } while (n >= 0);
+  return out;
+}
+
+export function columnIndexFromLetters(letters: string): number {
+  let n = 0;
+  for (const c of letters.toUpperCase()) n = n * 26 + (c.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+function toData(value: unknown): unknown {
+  return typeof value === 'object' && value !== null && 'toArray' in value && typeof value.toArray === 'function'
+    ? value.toArray() : value;
+}
+
+function shapeOf(value: unknown): 'scalar' | 'vector' | 'matrix' {
+  const data = toData(value);
+  if (!Array.isArray(data)) return 'scalar';
+  return data.length > 0 && Array.isArray(data[0]) ? 'matrix' : 'vector';
+}
+
+/** Variables shown on the sheet: plain (non-function) calculator definitions, in source order. */
+export function sheetColumns(workspace: Workspace): SheetColumn[] {
+  const columns: SheetColumn[] = [];
+  const placed: Array<{ col: number; row: number; span: number; height: number }> = [];
+  const free = (col: number, row: number, span: number, height: number) => !placed.some((b) =>
+    col < b.col + b.span && col + span > b.col && row < b.row + b.height && row + height > b.row);
+  const nodes = workspace.nodes
+    .filter((node) => node.source === 'calculator' && node.parameters === undefined)
+    .sort((a, b) => (a.calculatorLine ?? 0) - (b.calculatorLine ?? 0));
+  const entries = nodes.flatMap((node) => {
+    const cell = node.outputs.find((output) => output.id === 'result');
+    if (!cell) return [];
+    const shape = cell.value === undefined ? 'scalar' : shapeOf(cell.value);
+    const rows = cell.value === undefined || cell.error ? [] : valueRows(cell.value);
+    const span = shape === 'matrix' ? Math.max(1, ...rows.map((row) => row.length)) : 1;
+    return [{ node, cell, shape, rows, span, height: 1 + Math.max(1, rows.length) }];
+  });
+  // Variables with an explicit x.Column / x.Row keep that spot unless it is taken; the rest fill the
+  // first free spot in source order, so the layout is deterministic.
+  const spot = new Map<string, { col: number; row: number }>();
+  for (const entry of entries) {
+    const { Column, Row } = entry.node.format ?? {};
+    if (Column === undefined) continue;
+    const col = Column - 1, row = (Row ?? 1) - 1;
+    if (free(col, row, entry.span, entry.height)) { placed.push({ col, row, span: entry.span, height: entry.height }); spot.set(entry.node.id, { col, row }); }
+  }
+  for (const entry of entries) {
+    if (spot.has(entry.node.id)) continue;
+    const row = (entry.node.format?.Row ?? 1) - 1;
+    let col = 0;
+    while (!free(col, row, entry.span, entry.height)) col++;
+    placed.push({ col, row, span: entry.span, height: entry.height });
+    spot.set(entry.node.id, { col, row });
+  }
+  for (const { node, cell, shape, rows, span } of entries) {
+    const at = spot.get(node.id)!;
+    for (let sub = 0; sub < span; sub++) {
+      columns.push({
+        key: `${node.id}#${sub}`, nodeId: node.id, cellId: cell.id, name: cell.name, cell, sub, span,
+        literal: isLiteralCell(cell) && !cell.error, shape, rowCount: rows.length,
+        values: rows.map((row) => row[sub]), format: node.format, gridCol: at.col + sub, gridRow: at.row,
+      });
+    }
+  }
+  return columns.sort((a, b) => a.gridCol - b.gridCol || a.gridRow - b.gridRow);
+}
+
+export function formatValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'number') return format(value, { precision: 10 });
+  if (typeof value === 'string') return value;
+  try { return format(value as never, { precision: 10 }); } catch { return String(value); }
+}
+
+/** What a user sees when editing: raw strings, numbers at full precision. */
+export function rawValue(value: unknown): string {
+  if (typeof value === 'number') return String(value);
+  return formatValue(value);
+}
+
+export function parseEntry(text: string): number | string {
+  const trimmed = text.trim();
+  if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed);
+  return trimmed;
+}
+
+export function isFormulaEntry(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith('=') || t.startsWith('[');
+}
+
+export function entryFormula(text: string): string {
+  const t = text.trim();
+  return t.startsWith('=') ? t.slice(1).trim() : t;
+}
+
+function literal(items: unknown): string {
+  return JSON.stringify(items);
+}
+
+/**
+ * Write a rectangular block of text cells into the sheet starting at (startColumn, startRow).
+ * Returns the new formula for each variable that changed; throws when the write is not possible.
+ */
+export function writeBlock(columns: SheetColumn[], startColumn: number, startRow: number, block: string[][]): Map<string, string> {
+  const result = new Map<string, string>();
+  const byNode = new Map<string, SheetColumn[]>();
+  for (let c = 0; c < block[0].length; c++) {
+    const column = columns[startColumn + c];
+    if (!column) throw new Error('Paste would extend past the last variable; create the variables first');
+    byNode.set(column.nodeId, [...(byNode.get(column.nodeId) ?? []), column]);
+  }
+  for (const [nodeId, cols] of byNode) {
+    const first = cols[0];
+    if (!first.literal) throw new Error(`"${first.name}" is computed from a formula; edit the formula instead`);
+    const width = first.span;
+    const existing = first.shape === 'matrix'
+      ? valueRows(first.cell.value).map((row) => [...row])
+      : first.cell.value === undefined ? [] : first.shape === 'scalar' ? [[toData(first.cell.value)]] : valueRows(first.cell.value).map((row) => [...row]);
+    const rows = existing.map((row) => [...row]);
+    for (let r = 0; r < block.length; r++) {
+      const rowIndex = startRow + r;
+      while (rows.length <= rowIndex) rows.push(Array(width).fill(0));
+      for (const column of cols) {
+        const blockColumn = columns.indexOf(column) - startColumn;
+        const text = block[r][blockColumn];
+        if (text === undefined || text === '') continue;
+        rows[rowIndex][column.sub] = parseEntry(text);
+      }
+    }
+    const next = first.shape === 'matrix' ? rows : rows.length <= 1 && first.shape === 'scalar' ? (rows[0]?.[0] ?? 0) : rows.map((row) => row[0]);
+    result.set(nodeId, literal(next));
+  }
+  return result;
+}
+
+/** Clear a range: truncate trailing rows when the range reaches the end, otherwise zero the cells. */
+export function clearBlock(columns: SheetColumn[], startColumn: number, endColumn: number, startRow: number, endRow: number): Map<string, string> {
+  const result = new Map<string, string>();
+  const nodeIds = new Set(columns.slice(startColumn, endColumn + 1).map((column) => column.nodeId));
+  for (const nodeId of nodeIds) {
+    const cols = columns.filter((column) => column.nodeId === nodeId);
+    const first = cols[0];
+    if (!first.literal || first.cell.value === undefined) continue;
+    const rows = valueRows(first.cell.value).map((row) => [...row]);
+    const touched = cols.filter((column) => columns.indexOf(column) >= startColumn && columns.indexOf(column) <= endColumn);
+    const wholeWidth = touched.length === cols.length;
+    if (wholeWidth && endRow >= rows.length - 1 && first.shape !== 'scalar') {
+      const kept = rows.slice(0, Math.max(0, startRow));
+      if (!kept.length) { result.set(nodeId, '0'); continue; }
+      result.set(nodeId, literal(first.shape === 'matrix' ? kept : kept.map((row) => row[0])));
+      continue;
+    }
+    for (let r = startRow; r <= Math.min(endRow, rows.length - 1); r++) for (const column of touched) rows[r][column.sub] = 0;
+    result.set(nodeId, literal(first.shape === 'matrix' ? rows : first.shape === 'scalar' ? (rows[0]?.[0] ?? 0) : rows.map((row) => row[0])));
+  }
+  return result;
+}
+
+export function blockToTsv(columns: SheetColumn[], startColumn: number, endColumn: number, startRow: number, endRow: number, raw = true): string {
+  const lines: string[] = [];
+  for (let r = startRow; r <= endRow; r++) {
+    const cells: string[] = [];
+    for (let c = startColumn; c <= endColumn; c++) {
+      const column = columns[c];
+      cells.push(r < 0 ? (column?.name ?? '') : column ? (raw ? rawValue(column.values[r]) : formatValue(column.values[r])) : '');
+    }
+    lines.push(cells.join('\t'));
+  }
+  return lines.join('\n');
+}
+
+export function parseClipboard(text: string): string[][] {
+  const rows = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((line) => line.split('\t'));
+  return rows.length ? rows : [['']];
+}
+
+/** Minimal RFC 4180 CSV parser (quotes, doubled quotes, embedded commas/newlines). */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], field = '', quoted = false;
+  const input = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < input.length; i++) {
+    const c = input[i];
+    if (quoted) {
+      if (c === '"' && input[i + 1] === '"') { field += '"'; i++; } else if (c === '"') quoted = false; else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && input[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows.filter((r) => r.some((cell) => cell !== ''));
+}
+
+export function toCsv(columns: SheetColumn[]): string {
+  const escape = (value: string) => /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  const height = Math.max(0, ...columns.map((column) => column.rowCount));
+  const lines = [columns.map((column) => escape(column.span > 1 ? `${column.name}_${column.sub + 1}` : column.name)).join(',')];
+  for (let r = 0; r < Math.max(height, 1); r++) lines.push(columns.map((column) => escape(rawValue(column.values[r]))).join(','));
+  return lines.join('\n') + '\n';
+}
+
+export function sanitizeName(raw: string, used: Set<string>, fallback = 'col'): string {
+  let name = raw.trim().replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  if (!/^[A-Za-z]/.test(name)) name = `${fallback}${name ? `_${name}` : ''}`;
+  let candidate = name, i = 2;
+  while (used.has(candidate)) candidate = `${name}_${i++}`;
+  used.add(candidate);
+  return candidate;
+}
+
+/** Turn a parsed CSV (header row + data) into Sailway text lines. */
+export function csvToDefinitions(rows: string[][], usedNames: Set<string>): string[] {
+  if (rows.length < 1) return [];
+  const width = Math.max(...rows.map((row) => row.length));
+  const header = rows[0];
+  const hasHeader = header.some((cell) => cell.trim() !== '' && !Number.isFinite(Number(cell)));
+  const body = hasHeader ? rows.slice(1) : rows;
+  const lines: string[] = [];
+  for (let c = 0; c < width; c++) {
+    const name = sanitizeName(hasHeader ? (header[c] ?? '') : '', usedNames, 'col');
+    const items = body.map((row) => parseEntry(row[c] ?? ''));
+    lines.push(`${name} = ${literal(items.length === 1 ? items[0] : items)}`);
+    if (items.length > 20) lines.push(`${name}.Collapsed = true`);
+  }
+  return lines;
+}
+
+/** New formula for a literal variable resized to rows x cols (new cells are 0). */
+export function resizeLiteral(value: unknown, rows: number, cols: number): string {
+  const existing = valueRows(value);
+  // New cells continue an arithmetic sequence of at least two numbers in their row or column, else are 0.
+  const sequence = (items: unknown[], index: number): number | undefined => {
+    const known = items.filter((item) => item !== undefined);
+    if (known.length < 2 || !known.every((item) => typeof item === 'number' && Number.isFinite(item))) return undefined;
+    const numbers = known as number[];
+    const step = numbers[1] - numbers[0];
+    if (!numbers.every((item, i) => i === 0 || Math.abs(item - numbers[i - 1] - step) < 1e-9)) return undefined;
+    return Math.round((numbers[0] + step * index) * 1e10) / 1e10;
+  };
+  const grid = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => {
+    const old = existing[r]?.[c];
+    if (old !== undefined) return old;
+    if (r >= existing.length && c < (existing[0]?.length ?? 0)) return sequence(existing.map((row) => row[c]), r) ?? 0;
+    if (c >= (existing[0]?.length ?? 0) && r < existing.length) return sequence(existing[r], c) ?? 0;
+    return 0;
+  }));
+  if (cols === 1) return literal(rows === 1 ? grid[0][0] : grid.map((row) => row[0]));
+  return literal(grid);
+}
+
+export function isIndependentLiteral(node: { inputs: Array<{ id: string }>; parameters?: unknown; outputs: CellModel[] }): boolean {
+  return node.parameters === undefined && node.inputs.length === 1 && node.inputs[0].id === 'arg-self' && node.outputs[0] !== undefined && isLiteralCell(node.outputs[0]);
+}
+
+export const FUNCTION_REFERENCE: Array<{ name: string; signature: string; summary: string; group: string }> = [
+  { group: 'Statistics', name: 'mean', signature: 'mean(x)', summary: 'Average of the values in x.' },
+  { group: 'Statistics', name: 'median', signature: 'median(x)', summary: 'Middle value of x.' },
+  { group: 'Statistics', name: 'std', signature: 'std(x)', summary: 'Sample standard deviation.' },
+  { group: 'Statistics', name: 'variance', signature: 'variance(x)', summary: 'Sample variance.' },
+  { group: 'Statistics', name: 'sum', signature: 'sum(x)', summary: 'Sum of all values.' },
+  { group: 'Statistics', name: 'prod', signature: 'prod(x)', summary: 'Product of all values.' },
+  { group: 'Statistics', name: 'min', signature: 'min(x)', summary: 'Smallest value.' },
+  { group: 'Statistics', name: 'max', signature: 'max(x)', summary: 'Largest value.' },
+  { group: 'Statistics', name: 'cumsum', signature: 'cumsum(x)', summary: 'Running total.' },
+  { group: 'Math', name: 'sqrt', signature: 'sqrt(x)', summary: 'Square root, element-wise.' },
+  { group: 'Math', name: 'abs', signature: 'abs(x)', summary: 'Absolute value.' },
+  { group: 'Math', name: 'exp', signature: 'exp(x)', summary: 'e raised to x.' },
+  { group: 'Math', name: 'log', signature: 'log(x)', summary: 'Natural logarithm.' },
+  { group: 'Math', name: 'round', signature: 'round(x, n)', summary: 'Round to n decimals.' },
+  { group: 'Math', name: 'sin', signature: 'sin(x)', summary: 'Sine (radians). Also cos, tan.' },
+  { group: 'Arrays', name: 'range', signature: 'range(a, b, step)', summary: 'Numbers from a up to (not including) b.' },
+  { group: 'Arrays', name: 'size', signature: 'size(x)', summary: 'Dimensions of x.' },
+  { group: 'Arrays', name: 'transpose', signature: 'transpose(m)', summary: 'Swap rows and columns.' },
+  { group: 'Arrays', name: 'dot', signature: 'dot(a, b)', summary: 'Dot product of two vectors.' },
+  { group: 'Arrays', name: 'det', signature: 'det(m)', summary: 'Determinant of a square matrix.' },
+  { group: 'Arrays', name: 'inv', signature: 'inv(m)', summary: 'Matrix inverse.' },
+  { group: 'Operators', name: '.*', signature: 'a .* b', summary: 'Element-wise multiply (also ./ and .^).' },
+  { group: 'Operators', name: '^', signature: 'a ^ b', summary: 'Power of a number or square matrix. Use .^ to raise each element of a vector.' },
+];
+
+/** Display text for one value under the variable's number format. */
+export function formatNumber(value: unknown, format?: VariableFormat): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !format) return formatValue(value);
+  const decimals = format.Decimals;
+  switch (format.NumberFormat) {
+    case 'number': return value.toFixed(decimals ?? 2);
+    case 'percent': return `${(value * 100).toFixed(decimals ?? 1)}%`;
+    case 'scientific': return value.toExponential(decimals ?? 2);
+    default: return decimals !== undefined ? value.toFixed(decimals) : formatValue(value);
+  }
+}
+
+export function formatStyle(format?: VariableFormat): Record<string, string | number | undefined> {
+  if (!format) return {};
+  return {
+    fontWeight: format.FontWeight === 'bold' ? 700 : undefined,
+    fontStyle: format.FontAngle === 'italic' ? 'italic' : undefined,
+    textDecoration: format.FontUnderline ? 'underline' : undefined,
+    color: format.Color,
+    backgroundColor: format.BackgroundColor,
+    textAlign: format.HorizontalAlignment,
+    fontSize: format.FontSize ? `${format.FontSize}px` : undefined,
+  };
+}

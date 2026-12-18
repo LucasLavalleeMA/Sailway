@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const dir = mkdtempSync(join(tmpdir(), 'sailway-test-'));
+const bundle = async (entry, name) => {
+  const outfile = join(dir, `${name}.mjs`);
+  await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', outfile, logLevel: 'silent' });
+  return import(pathToFileURL(outfile).href);
+};
+const core = await bundle('src/core/index.ts', 'core');
+const sheet = await bundle('src/core/sheet.ts', 'sheet');
+const cellFmt = await bundle('src/core/cellFormat.ts', 'cellFormat');
+const { WorkspaceStore } = core;
+
+const store = (text) => {
+  const s = new WorkspaceStore({ nodes: [], wires: [], groups: [] });
+  s.replaceFromText(text);
+  return s;
+};
+
+test('sheetColumns lists variables in source order and spans matrices', () => {
+  const s = store('x = [1, 2, 3]\nm = [[1, 2], [3, 4]]\ny = x * 2\nf(t) = t^2\n');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  assert.deepEqual(cols.map((c) => c.name), ['x', 'm', 'm', 'y']);
+  assert.equal(cols[0].literal, true);
+  assert.equal(cols[3].literal, false);
+  assert.deepEqual(cols[3].values, [2, 4, 6]);
+});
+
+test('writeBlock edits and extends literal columns, refusing computed ones', () => {
+  const s = store('x = [1, 2, 3]\ny = x * 2\n');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  assert.equal([...sheet.writeBlock(cols, 0, 1, [['9']]).values()][0], '[1,9,3]');
+  assert.equal([...sheet.writeBlock(cols, 0, 4, [['7']]).values()][0], '[1,2,3,0,7]');
+  assert.throws(() => sheet.writeBlock(cols, 1, 0, [['1']]), /computed/);
+});
+
+test('editing a cell through the store keeps the text as source of truth', () => {
+  const s = store('x = [1, 2, 3]\ny = x * 2\n');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  const [nodeId, formula] = [...sheet.writeBlock(cols, 0, 0, [['10']])][0];
+  s.setCellFormula(nodeId, 'result', formula);
+  assert.match(s.text.value, /x = \[10,2,3\]/);
+  assert.deepEqual(sheet.sheetColumns(s.workspace.value)[1].values, [20, 4, 6]);
+  s.undo();
+  assert.match(s.text.value, /x = \[1, 2, 3\]/);
+});
+
+test('clearBlock truncates a column tail', () => {
+  const s = store('x = [1, 2, 3, 4]\n');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  assert.equal([...sheet.clearBlock(cols, 0, 0, 2, 3).values()][0], '[1,2]');
+});
+
+test('csv round trip', () => {
+  const rows = sheet.parseCsv('Time (s),Value\n1,a\n2,"b,c"\n');
+  assert.deepEqual(rows, [['Time (s)', 'Value'], ['1', 'a'], ['2', 'b,c']]);
+  const lines = sheet.csvToDefinitions(rows, new Set());
+  assert.deepEqual(lines, ['Time_s = [1,2]', 'Value = ["a","b,c"]']);
+  const s = store(lines.join('\n') + '\n');
+  assert.equal(sheet.toCsv(sheet.sheetColumns(s.workspace.value)), 'Time_s,Value\n1,a\n2,"b,c"\n');
+});
+
+test('clipboard parsing and column letters', () => {
+  assert.deepEqual(sheet.parseClipboard('1\t2\r\n3\t4\r\n'), [['1', '2'], ['3', '4']]);
+  assert.equal(sheet.columnLetter(27), 'AB');
+  assert.equal(sheet.columnIndexFromLetters('AB'), 27);
+});
+
+test('renaming a variable rewrites every reference', () => {
+  const s = store('x = [1, 2, 3]\ny = x * 2\nx.name = "Input"\nG = Graph(y, x=x)\nNode(x, y)\n');
+  s.setVariableName('calc-x', 'time');
+  assert.equal(s.parseError.value, null);
+  assert.match(s.text.value, /time = \[1, 2, 3\]/);
+  assert.match(s.text.value, /y = time \* 2/);
+  assert.match(s.text.value, /time\.name = "Input"/);
+  assert.match(s.text.value, /x=time/);
+  assert.match(s.text.value, /Node\(time, y\)/);
+  assert.throws(() => s.setVariableName('calc-time', 'y'), /already defined/);
+});
+
+test('expression boxes: leading = is ignored, name = expr renames', () => {
+  const s = store('x = [1, 2, 3]\ny = x * 2\n');
+  s.setCellFormula('calc-y', 'result', '=x*3');
+  assert.match(s.text.value, /y = x\*3/);
+  s.setCellFormula('calc-y', 'result', 'z = x*4');
+  assert.match(s.text.value, /z = x\*4/);
+  assert.doesNotMatch(s.text.value, /\by = /);
+});
+
+test('formatting is stored as MATLAB-style property lines and survives round trips', () => {
+  const s = store('x = [1, 2, 3]\n');
+  s.setVariableFormat(['calc-x'], { FontWeight: 'bold', Color: '#c00000', HorizontalAlignment: 'center' });
+  assert.match(s.text.value, /x\.FontWeight = "bold"/);
+  assert.match(s.text.value, /x\.Color = "#c00000"/);
+  const fmt = s.workspace.value.nodes.find((n) => n.id === 'calc-x').format;
+  assert.deepEqual(fmt, { FontWeight: 'bold', Color: '#c00000', HorizontalAlignment: 'center' });
+  s.setVariableFormat(['calc-x'], { FontWeight: 'normal' });
+  assert.doesNotMatch(s.text.value, /FontWeight/);
+  s.setVariableFormat(['calc-x'], { Collapsed: true });
+  s.removeNodes(['calc-x']);
+  assert.equal(s.parseError.value, null);
+  assert.doesNotMatch(s.text.value, /Collapsed/);
+});
+
+test('resizeLiteral adds rows and columns', () => {
+  assert.equal(sheet.resizeLiteral([1, 2], 3, 1), '[1,2,3]');
+  assert.equal(sheet.resizeLiteral([7, 2], 2, 2), '[[7,0],[2,0]]');
+  assert.equal(sheet.resizeLiteral(5, 1, 1), '5');
+});
+
+const calc = await bundle('src/core/calculator.ts', 'calc');
+
+test('sortCalculatorDefinitions orders by dependency and keeps attached lines', () => {
+  const out = calc.sortCalculatorDefinitions('y = x*2\ny.Color = "#c00000"\nz = y+1\nx = [1,2]\nNode(z, pos=(0, 0))\n');
+  assert.equal(out, 'x = [1,2]\ny = x*2\ny.Color = "#c00000"\nz = y+1\nNode(z, pos=(0, 0))\n');
+  assert.equal(calc.sortCalculatorDefinitions('x = 1\ny = x\n'), 'x = 1\ny = x\n');
+});
+
+test('editing a formula to use a later variable reorders the text', () => {
+  const s = store('a = [1,2]\nb = [3,4]\n');
+  s.setCellFormula('calc-a', 'result', 'b*2');
+  assert.equal(s.text.value.split('\n')[0], 'b = [3,4]');
+  assert.equal(s.parseError.value, null);
+  assert.deepEqual(s.workspace.value.nodes.find((n) => n.id === 'calc-a').outputs[0].value.toArray(), [6, 8]);
+});
+
+test('a node with dependents can be deleted and the dependents just error', () => {
+  const s = store('x = [1,2]\ny = x*2\n');
+  s.removeNodes(['calc-x']);
+  assert.ok(!s.text.value.includes('x = '));
+  assert.ok(s.workspace.value.nodes.some((n) => n.id === 'calc-y'));
+});
+
+test('deleting a variable also drops graphs and Node lines that used it', () => {
+  const s = store('x = [1,2]\ny = x*2\nG = Graph(x, pos=(0, 0), size=(300, 200))\nNode(x, pos=(0, 0))\n');
+  s.removeNodes(['calc-x']);
+  assert.equal(s.parseError.value, null);
+  assert.ok(!/Graph|Node\(x/.test(s.text.value));
+  assert.ok(s.workspace.value.nodes.some((n) => n.id === 'calc-y'));
+});
+
+test('AngleMode switches trigonometry to degrees from that line on', () => {
+  const s = store('AngleMode("degrees")\nx = sin(30)\ny = asin(0.5)\nAngleMode("radians")\nz = sin(0)\nw = cos(pi)\n');
+  assert.equal(s.parseError.value, null);
+  const value = (name) => s.workspace.value.nodes.find((n) => n.id === `calc-${name}`).outputs[0].value;
+  assert.ok(Math.abs(value('x') - 0.5) < 1e-9);
+  assert.ok(Math.abs(value('y') - 30) < 1e-9);
+  assert.ok(Math.abs(value('w') + 1) < 1e-9);
+});
+
+test('readAngleMode / writeAngleMode edit the top-of-file line', () => {
+  assert.equal(calc.readAngleMode('x = 1\n'), 'radians');
+  const t = calc.writeAngleMode('x = sin(30)\n', 'degrees');
+  assert.equal(t, 'AngleMode("degrees")\nx = sin(30)\n');
+  assert.equal(calc.readAngleMode(t), 'degrees');
+  assert.equal(calc.writeAngleMode(t, 'radians'), 'AngleMode("radians")\nx = sin(30)\n');
+  assert.equal(calc.writeAngleMode('x = 1\n', 'radians'), 'x = 1\n');
+  const s = store(t);
+  assert.ok(Math.abs(s.workspace.value.nodes[0].outputs[0].value - 0.5) < 1e-9);
+});
+
+test('sheet layout honours x.Column / x.Row and avoids overlaps', () => {
+  const s = store('a = [1,2,3]\nb = [4,5]\nc = [6]\nb.Column = 5\nb.Row = 3\nc.Column = 5\nc.Row = 3\n');
+  assert.equal(s.parseError.value, null);
+  const cols = sheet.sheetColumns(s.workspace.value);
+  const at = (n) => { const c = cols.find((x) => x.name === n); return [c.gridCol, c.gridRow]; };
+  assert.deepEqual(at('a'), [0, 0]);
+  assert.deepEqual(at('b'), [4, 2]);
+  assert.deepEqual(at('c'), [1, 2]);
+});
+
+test('spreadsheet functions work in formulas', () => {
+  const s = store('v = [10, 20, 30, 40, 50]\nm = AVERAGE(v)\nsd = STDEV(v)\nt = TRIM(v, 2, 4)\nr = ROUND(3.14159, 2)\ntotal = SUM(v, 5)\n');
+  assert.equal(s.parseError.value, null);
+  const value = (n) => s.workspace.value.nodes.find((x) => x.id === `calc-${n}`).outputs[0].value;
+  assert.equal(value('m'), 30);
+  assert.ok(Math.abs(value('sd') - 15.8113883) < 1e-6);
+  assert.deepEqual(value('t').toArray ? value('t').toArray() : value('t'), [20, 30, 40]);
+  assert.equal(value('r'), 3.14);
+  assert.equal(value('total'), 155);
+});
+
+test('number format, unit and header alignment properties', () => {
+  const s = store('v = [0.5, 0.25]\nv.NumberFormat = "percent"\nv.Decimals = 0\nv.Unit = "m/s"\nv.AlignDecimal = true\nv.HeaderAlignment = "center"\n');
+  assert.equal(s.parseError.value, null);
+  const f = s.workspace.value.nodes.find((n) => n.id === 'calc-v').format;
+  assert.equal(f.NumberFormat, 'percent');
+  assert.equal(f.Unit, 'm/s');
+  assert.equal(sheet.formatNumber(0.5, f), '50%');
+  assert.equal(sheet.formatNumber(3.14159, { NumberFormat: 'number', Decimals: 2 }), '3.14');
+  assert.equal(sheet.formatNumber(12345, { NumberFormat: 'scientific', Decimals: 1 }), '1.2e+4');
+  s.setVariableFormat(['calc-v'], { NumberFormat: 'general', Unit: null, HeaderAlignment: 'left' });
+  assert.ok(!s.text.value.includes('NumberFormat'));
+});
+
+test('cell formats round-trip through Format lines', () => {
+  const s = store('a = [1,2,3]\nb = [4,5,6]\n');
+  s.updateDecoration((formats, widths) => {
+    cellFmt.formatSelection(formats, [{ x: 0, y: 0, width: 2, height: 2 }], { bold: true, fillColor: '#ffff00' });
+    cellFmt.formatSelection(formats, [{ x: 0, y: 3, width: 1, height: 1 }], { textColor: '#c00000' }, 'outer');
+    widths['2'] = 140;
+  });
+  assert.equal(s.parseError.value, null);
+  assert.match(s.text.value, /Format\("A1:B2", FontWeight="bold", BackgroundColor="#ffff00"\)/);
+  assert.match(s.text.value, /ColumnWidth\(3, 140\)/);
+  const w = s.workspace.value;
+  assert.equal(w.cellFormats['1,1'].bold, true);
+  assert.equal(w.cellFormats['0,3'].borders.top, true);
+  assert.equal(w.columnWidths['2'], 140);
+  s.updateDecoration((formats) => { cellFmt.formatSelection(formats, [{ x: 0, y: 0, width: 5, height: 5 }], {}, undefined, true); });
+  assert.ok(!s.text.value.includes('Format('));
+  assert.equal(Object.keys(s.workspace.value.cellFormats ?? {}).length, 0);
+});
+
+test('resizeLiteral continues arithmetic sequences', () => {
+  assert.equal(sheet.resizeLiteral([1, 2, 3], 5, 1), '[1,2,3,4,5]');
+  assert.equal(sheet.resizeLiteral([1, 4, 9], 4, 1), '[1,4,9,0]');
+  assert.equal(sheet.resizeLiteral(5, 3, 1), '[5,0,0]');
+});
+
+const templates = await bundle('src/core/templates.ts', 'templates');
+test('bundled templates evaluate without errors', () => {
+  for (const template of templates.TEMPLATES) {
+    const s = store(template.text);
+    assert.equal(s.parseError.value, null, template.title);
+    const failures = s.lineOutputs.value.filter((line) => line.error);
+    assert.deepEqual(failures, [], template.title);
+  }
+  const ke = store(templates.TEMPLATES[0].text).workspace.value.nodes.find((n) => n.id === 'calc-KE').outputs[0].value;
+  assert.deepEqual((ke.toArray ? ke.toArray() : ke).map(Number), [150, 600, 1350, 2400, 3750]);
+});
+
+test('scalar functions apply element by element, in radians and degrees', () => {
+  const s = store('a = [0, 90, 180]\nr = sin(a*pi/180)\nAngleMode("degrees")\nd = cos(a)\nq = sqrt([4, 9])\ni = asin([0, 1])\n');
+  assert.equal(s.parseError.value, null);
+  const arr = (n) => { const v = s.workspace.value.nodes.find((x) => x.id === `calc-${n}`).outputs[0].value; return (v.toArray ? v.toArray() : v).map(Number); };
+  assert.ok(Math.abs(arr('r')[1] - 1) < 1e-12);
+  assert.ok(Math.abs(arr('d')[1]) < 1e-12 && Math.abs(arr('d')[2] + 1) < 1e-12);
+  assert.deepEqual(arr('q'), [2, 3]);
+  assert.ok(Math.abs(arr('i')[1] - 90) < 1e-9);
+});

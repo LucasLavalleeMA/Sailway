@@ -1,0 +1,106 @@
+import type { PlotSettings } from './plots';
+
+export interface Point { x: number; y: number }
+export interface Size { width: number; height: number }
+
+export interface CellModel {
+  id: string;
+  name: string;
+  formula?: string;
+  latex?: string;
+  value?: unknown;
+  error?: string;
+  validationError?: string;
+}
+
+export interface VariableFormat {
+  FontWeight?: 'normal' | 'bold';
+  FontAngle?: 'normal' | 'italic';
+  FontUnderline?: boolean;
+  Color?: string;
+  BackgroundColor?: string;
+  HorizontalAlignment?: 'left' | 'center' | 'right';
+  FontSize?: number;
+  Collapsed?: boolean;
+  /** Sheet position (1-based) of the variable's block; written as x.Column / x.Row. */
+  Column?: number;
+  Row?: number;
+  /** Number display: x.NumberFormat / x.Decimals / x.AlignDecimal / x.Unit. */
+  NumberFormat?: 'general' | 'number' | 'percent' | 'scientific';
+  Decimals?: number;
+  AlignDecimal?: boolean;
+  Unit?: string;
+  /** Alignment of the variable's name cell, independent of its values. */
+  HeaderAlignment?: 'left' | 'center' | 'right';
+}
+
+export interface GraphNode {
+  id: string;
+  title: string;
+  position: Point;
+  size: Size;
+  inputs: CellModel[];
+  outputs: CellModel[];
+  groupId?: string;
+  format?: VariableFormat;
+  /** Trigonometry for this definition works in degrees (AngleMode("degrees") above it). */
+  angleMode?: 'degrees';
+  source?: 'calculator' | 'calculator-view';
+  canonicalId?: string;
+  parameters?: string[];
+  calculatorLine?: number;
+  calculatorCommand?: { line: number; alias?: string; name?: string };
+}
+
+export interface PortRef { nodeId: string; cellId: string }
+export interface Wire { id: string; from: PortRef; to: PortRef }
+
+export interface NodeGroup {
+  id: string;
+  nodeIds: string[];
+  name?: string;
+  calculatorLine?: number;
+  calculatorAlias?: string;
+}
+
+export interface PlotSeries { ySymbol: string; label: string; color: string }
+
+export interface PlotGraph {
+  id: string;
+  alias?: string;
+  line: number;
+  title: string;
+  xSymbol: string;
+  ySymbol: string;
+  series: PlotSeries[];
+  position: Point;
+  size: Size;
+  settings: PlotSettings;
+}
+
+/** Decoration of one sheet cell, independent of the variable that occupies it. */
+export interface CellFormat {
+  alignment?: 'left' | 'center' | 'right';
+  textColor?: string;
+  fillColor?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  borderStyle?: 'solid' | 'dashed' | 'dotted' | 'double';
+  borderColor?: string;
+  borders?: { top: boolean; right: boolean; bottom: boolean; left: boolean };
+}
+
+export interface GridRange { x: number; y: number; width: number; height: number }
+
+export interface Workspace {
+  nodes: GraphNode[];
+  wires: Wire[];
+  groups: NodeGroup[];
+  plots?: PlotGraph[];
+  /** Per-cell decoration keyed "column,row" (0-based sheet coordinates). */
+  cellFormats?: Record<string, CellFormat>;
+  /** Custom sheet column widths in pixels, keyed by 0-based column. */
+  columnWidths?: Record<string, number>;
+}
