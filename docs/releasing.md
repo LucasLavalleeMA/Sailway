@@ -31,10 +31,11 @@ The workflow fails early if any of them disagree with the tag.
 
 ## Assets
 
-Each release has two files:
+Each release has two files (shown on the release page as `Sailway-<version>-windows-x64-setup.exe` and
+`Sailway-<version>-windows-x64.exe`; the files themselves are named as below):
 
-- `Sailway-<version>-windows-x64-setup.exe` - the NSIS installer (registers the `.sail` association)
-- `Sailway-<version>-windows-x64.exe` - the standalone executable
+- `Sailway_<version>_x64-setup.exe` - the NSIS installer (registers the `.sail` association)
+- `sailway.exe` - the standalone executable
 
 Both require the Microsoft Edge WebView2 Runtime and are not code-signed. To add signing, supply a
 certificate through the `bundle.windows` settings in `src-tauri/tauri.conf.json` and the workflow
