@@ -1,5 +1,6 @@
 import * as math from 'mathjs';
 import { VECTOR_SCOPE } from './vectorMath';
+import { SOLVER_HELP, SOLVER_SCOPE } from './solvers';
 
 /** Spreadsheet-style functions (SUM, AVERAGE, STDEV, TRIM, ...) available beside the MATLAB-style ones. */
 type NumericArray = number | NumericArray[];
@@ -116,6 +117,10 @@ export const FUNCTION_HELP: FunctionHelp[] = [
   { names: ['MATSUM'], signature: 'MATSUM(matrix, dimension)', description: 'Sums a matrix along a one-based dimension.' },
   { names: ['MATMEAN'], signature: 'MATMEAN(matrix, dimension)', description: 'Averages a matrix along a one-based dimension.' },
 ];
+
+// Solvers, fitting, interpolation and integration (see solvers.ts).
+Object.assign(SPREADSHEET_SCOPE, SOLVER_SCOPE);
+FUNCTION_HELP.push(...SOLVER_HELP);
 
 /** Every callable name (spreadsheet and MATLAB-style) for autocomplete. */
 export function allFunctionNames(): string[] {

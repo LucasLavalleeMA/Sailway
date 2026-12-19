@@ -78,13 +78,81 @@ fn write_workspace_file(path: String, content: String) -> Result<u64, String> {
   modified(&path)
 }
 
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(bytes: &[u8]) -> String {
+  let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+  for chunk in bytes.chunks(3) {
+    let first = u32::from(chunk[0]);
+    let second = u32::from(*chunk.get(1).unwrap_or(&0));
+    let third = u32::from(*chunk.get(2).unwrap_or(&0));
+    let group = (first << 16) | (second << 8) | third;
+    out.push(BASE64[((group >> 18) & 63) as usize] as char);
+    out.push(BASE64[((group >> 12) & 63) as usize] as char);
+    out.push(if chunk.len() > 1 { BASE64[((group >> 6) & 63) as usize] as char } else { '=' });
+    out.push(if chunk.len() > 2 { BASE64[(group & 63) as usize] as char } else { '=' });
+  }
+  out
+}
+
+fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+  let mut out = Vec::with_capacity(text.len() / 4 * 3);
+  let mut buffer: u32 = 0;
+  let mut bits: u32 = 0;
+  for byte in text.bytes() {
+    if byte == b'=' || byte == b'\n' || byte == b'\r' {
+      continue;
+    }
+    let value = BASE64
+      .iter()
+      .position(|&candidate| candidate == byte)
+      .ok_or_else(|| "Invalid base64 data.".to_string())? as u32;
+    buffer = ((buffer << 6) | value) & 0x00ff_ffff;
+    bits += 6;
+    if bits >= 8 {
+      bits -= 8;
+      out.push(((buffer >> bits) & 0xff) as u8);
+    }
+  }
+  Ok(out)
+}
+
+fn absolute_with_extension(path: &str, allowed: &[&str]) -> Result<PathBuf, String> {
+  let path = PathBuf::from(path);
+  if !path.is_absolute() || !has_extension(&path, allowed) {
+    return Err(format!("Expected an absolute path ending in .{}.", allowed.join(", .")));
+  }
+  Ok(path)
+}
+
+/// Reads a linked data file (CSV or Excel) and returns its bytes as base64, or nothing if it is gone.
+#[tauri::command]
+fn read_data_file(path: String) -> Result<Option<String>, String> {
+  let path = absolute_with_extension(&path, &["csv", "tsv", "txt", "xlsx", "xlsm"])?;
+  match std::fs::read(&path) {
+    Ok(bytes) => Ok(Some(base64_encode(&bytes))),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error.to_string()),
+  }
+}
+
+/// Writes an exported file (Excel, CSV, HTML) the user chose a location for.
+#[tauri::command]
+fn write_export_file(path: String, data: String) -> Result<(), String> {
+  let path = absolute_with_extension(&path, &["xlsx", "csv", "html", "pdf"])?;
+  let bytes = base64_decode(&data)?;
+  std::fs::write(&path, bytes).map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .invoke_handler(tauri::generate_handler![
       startup_workspace_path,
       read_workspace_file,
-      write_workspace_file
+      write_workspace_file,
+      read_data_file,
+      write_export_file
     ])
     .plugin(tauri_plugin_dialog::init())
     .setup(|app| {

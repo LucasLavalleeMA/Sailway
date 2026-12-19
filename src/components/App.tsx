@@ -11,6 +11,9 @@ import { GraphPanel, GraphView } from './GraphPanel';
 import { FunctionMenu, Icon, RibbonButton, RibbonColor, RibbonGroup, RibbonSelect, RibbonTabs, type RibbonTab } from './Ribbon';
 import { HomeView } from './HomeView';
 import { latexToExpression } from '../matrixLatex';
+import { saveExport } from '../exportFile';
+import { pickDataFile, readLinked, readRows } from '../dataFiles';
+import { linkColumns, linkedVariables, refreshLinks, tableFromRows, type Table } from '../core/linkedData';
 import { startupWorkspace } from '../desktop';
 import { type Template } from '../core/templates';
 import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, rememberFile, writeRecentFiles, type RecentFile } from '../recentFiles';
@@ -1467,10 +1470,95 @@ function App() {
     } catch (error) { fail(error); }
   };
 
+  const linking = useSignal(false);
+  const linkData = async () => {
+    if (linking.value) return;
+    linking.value = true;
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before linking data');
+      const picked = await pickDataFile();
+      if (!picked) return;
+      const { rows, sheets } = await readRows(picked.name, picked.bytes);
+      if (!rows.length) throw new Error(`"${picked.name}" has no data`);
+      const sheet = sheets[0];
+      const { text, added } = linkColumns(store.text.value, store.workspace.value, { source: picked.name, sheet, rows });
+      if (!added.length) { notice.value = `Every column of ${picked.name} is already linked`; return; }
+      if (!store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not link the data');
+      leaveHome();
+      operationError.value = '';
+      notice.value = `Linked ${added.length} ${added.length === 1 ? 'column' : 'columns'} from ${picked.name}. Use Refresh to reload them.`;
+    } catch (error) { fail(error); }
+    finally { linking.value = false; }
+  };
+
+  /** Re-reads every linked file and rewrites the linked variables (one undo step). With relink, asks for the file first. */
+  const refreshLinked = async (relink = false) => {
+    if (linking.value) return;
+    linking.value = true;
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before refreshing data');
+      const links = linkedVariables(store.workspace.value);
+      if (!links.length) { notice.value = 'No variables are linked to a data file. Use Link data first.'; return; }
+      const tables = new Map<string, Table>();
+      const missing: string[] = [];
+      const sources = [...new Set(links.map((link) => link.source))];
+      const loaded = new Map<string, Uint8Array | null>();
+      for (const source of sources) loaded.set(source, await readLinked(source));
+      if (relink) {
+        // Choose the file again for the first source this computer cannot read (or the first one, if all can be).
+        const target = sources.find((source) => !loaded.get(source)) ?? sources[0];
+        const picked = await pickDataFile(target);
+        if (!picked) return;
+        loaded.set(target, picked.bytes);
+      }
+      for (const source of sources) if (!loaded.get(source)) missing.push(source);
+      for (const link of links) {
+        const bytes = loaded.get(link.source);
+        const id = link.sheet ? `${link.source}#${link.sheet}` : link.source;
+        if (!bytes || tables.has(id)) continue;
+        try { tables.set(id, tableFromRows((await readRows(link.source, bytes, link.sheet)).rows)); } catch (error) { missing.push(`${link.source}: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      const workspace = store.workspace.value;
+      const formulaOf = (symbol: string) => workspace.nodes.find((node) => node.source === 'calculator' && node.outputs.some((cell) => cell.id === 'result' && cell.name === symbol))?.outputs.find((cell) => cell.id === 'result')?.formula;
+      const report = refreshLinks(store.text.value, links, tables, formulaOf);
+      if (report.updated.length && !store.replaceFromText(report.text)) throw new Error(store.parseError.value ?? 'Could not refresh the linked data');
+      const problems = [...new Set([...missing.map((name) => (name.includes(': ') ? name : `"${name}" is not available on this computer. Use Relink data to choose it again`)), ...report.problems.filter((problem) => !missing.some((name) => problem.includes(`"${name}"`)))])];
+      if (problems.length) operationError.value = `${report.updated.length ? `Refreshed ${report.updated.join(', ')}. ` : ''}Linked data: ${problems.join('; ')}`;
+      else operationError.value = '';
+      if (!problems.length || report.updated.length) notice.value = report.updated.length ? `Refreshed ${report.updated.join(', ')}` : 'Linked data is already up to date';
+    } catch (error) { fail(error); }
+    finally { linking.value = false; }
+  };
+
   const exportCsv = () => {
     const columns = sheetColumns(store.workspace.value).filter((column) => !column.cell.error);
     if (!columns.length) { operationError.value = 'There are no variables to export'; return; }
     download(`${baseName()}.csv`, toCsv(columns), 'text/csv');
+  };
+
+  const exporting = useSignal<'' | 'excel' | 'print'>('');
+  const exportExcel = async () => {
+    if (exporting.value) return;
+    const columns = sheetColumns(store.workspace.value).filter((column) => !column.cell.error);
+    if (!columns.length) { operationError.value = 'There are no variables to export'; return; }
+    exporting.value = 'excel';
+    try {
+      const { workbookBytes } = await import('../exportExcel');
+      const bytes = await workbookBytes(store.workspace.value, store.text.value);
+      await saveExport(`${baseName()}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      operationError.value = '';
+    } catch (error) { operationError.value = `Could not export Excel: ${error instanceof Error ? error.message : String(error)}`; }
+    finally { exporting.value = ''; }
+  };
+  const printReport = async () => {
+    if (exporting.value) return;
+    exporting.value = 'print';
+    try {
+      const { reportHtml, printHtml } = await import('../exportReport');
+      await printHtml(await reportHtml(store.workspace.value, store.text.value, baseName()));
+      operationError.value = '';
+    } catch (error) { operationError.value = `Could not print: ${error instanceof Error ? error.message : String(error)}`; }
+    finally { exporting.value = ''; }
   };
 
   const newVariable = () => {
@@ -1550,6 +1638,7 @@ function App() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (key === 's') { event.preventDefault(); void saveFile(event.shiftKey); return; }
+      if (key === 'p' && !event.shiftKey) { event.preventDefault(); void printReport(); return; }
       if (key === 'o') { event.preventDefault(); void chooseFile(); return; }
       if (key !== 'z' && key !== 'y') return;
       const editable = event.composedPath().find((item) =>
@@ -1599,9 +1688,16 @@ function App() {
               <RibbonButton icon="saveas" label="Save As" onClick={() => void saveFile(true)} hint="Ctrl+Shift+S" />
             </RibbonGroup>
             <RibbonGroup label="Data">
-              <RibbonButton icon="csvin" label="Import CSV" onClick={() => csvInputRef.current?.click()} title="Add each CSV column as a variable" />
-              <RibbonButton icon="csvout" label="Export CSV" onClick={exportCsv} title="Download all variables as columns" />
+              <RibbonButton icon="csvin" label="Import" onClick={() => csvInputRef.current?.click()} title="Add each CSV column as a variable (a one-time copy)" />
+              <RibbonButton icon="link" label="Link data" onClick={() => void linkData()} disabled={linking.value} title="Link a CSV or Excel file: each column becomes a variable that Refresh reloads from the file" />
+              <RibbonButton icon="reset" label="Refresh" onClick={() => void refreshLinked()} disabled={linking.value} title="Reload every linked variable from its file" />
+              <RibbonButton icon="open" label="Relink" onClick={() => void refreshLinked(true)} disabled={linking.value} title="Choose the file again when it moved or this computer does not know where it is" />
               <RibbonButton icon="text" label="Download text" onClick={() => download(`${baseName()}.sail`, store.text.value)} title="Download the workspace text" />
+            </RibbonGroup>
+            <RibbonGroup label="Export">
+              <RibbonButton icon="excel" label="Excel" onClick={() => void exportExcel()} disabled={exporting.value !== ''} title="Save the sheet, its formatting and graphs as an .xlsx workbook" />
+              <RibbonButton icon="print" label="Print / PDF" onClick={() => void printReport()} disabled={exporting.value !== ''} title="Print the sheet, graphs and text. Choose Save as PDF in the print dialog for a PDF." hint="Ctrl+P" />
+              <RibbonButton icon="csvout" label="CSV" onClick={exportCsv} title="Download all variables as columns" />
             </RibbonGroup>
             <RibbonGroup label="Settings">
               <RibbonButton icon="gear" label="Preferences" onClick={() => { openPane('prefs'); }} />

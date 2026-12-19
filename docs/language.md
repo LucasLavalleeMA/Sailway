@@ -30,6 +30,35 @@ apply to vectors element by element. Use `.*`, `./` and `.^` for element-wise ar
 `LOG10`, `PI`, trigonometric functions and `MATSUM`/`MATMEAN` are available in upper or lower case.
 Help has a searchable reference of all of them.
 
+### Solvers, fitting and integration
+
+Functions that take a function accept a user-defined function such as `f(x) = x^2 - 2`, or an
+expression in quotes such as `"x^2 = 2"` (an `=` means left minus right). Vectors may be written
+with `[...]`, and the unknown is `x` (or `p` and `x` for `lsqcurvefit`).
+
+| Function | What it does |
+| --- | --- |
+| `fzero(f, x0)`, `fzero(f, [a, b])` | A root of `f`, from a start value (searches outward for a sign change) or an interval (Brent) |
+| `solve(f, x0)`, `solve(A, b)` | A root of `f`, or the solution of the linear system `A x = b` (least squares if `A` is not square) |
+| `fsolve(F, x0)` | Several equations in several unknowns; `F(x) = [x[1]^2 + x[2]^2 - 1, x[1] - x[2]]` |
+| `fminbnd(f, a, b)`, `fminsearch(f, x0)` | The minimum of `f` on an interval, or from a start point (Nelder-Mead) |
+| `polyfit(x, y, n)`, `polyval(p, x)` | Least-squares polynomial (highest power first) and its value |
+| `polyder(p)`, `polyint(p)`, `roots(p)` | Derivative, integral and roots (real or complex) of a polynomial |
+| `lsqcurvefit(f, p0, x, y)` | Fit parameters so `f(p, x)` matches `y`, e.g. `"p[1] * exp(p[2] * x)"` |
+| `rsquared(y, fitted)` | Coefficient of determination |
+| `interp1(x, y, xq, method)` | Interpolation: `linear` (default), `nearest`, `previous`, `next`; NaN outside the data |
+| `trapz`, `cumtrapz`, `integral(f, a, b)` | Area from samples, running area, and an adaptive definite integral (limits may be `Infinity`) |
+
+```text
+f(x) = x^2 - 2
+root = fzero(f, 1)
+p = polyfit([0, 1, 2, 3], [1, 3, 7, 13], 2)
+area = integral("exp(-x^2)", -Infinity, Infinity)
+```
+
+Everything is deterministic: the same text always gives the same numbers. Problems such as no sign
+change, a singular matrix or a fit that does not converge are reported as errors on that variable.
+
 ## Angle mode
 
 Trigonometry uses radians unless the file says otherwise. A line at the top of the file switches the
@@ -58,6 +87,7 @@ The Preferences pane and the setting beside the formula box write this line for 
 | `Unit` | a short label such as `"m/s"` |
 | `Column`, `Row` | integer position of the block on the sheet |
 | `name` | `x.name = "Velocity"` changes the displayed label, not the symbol |
+| `Source`, `SourceColumn`, `SourceSheet` | Link to a data file; see [Linked data](sheet.md#linked-data) |
 
 `HorizontalAlignment` aligns the values; `HeaderAlignment` aligns the variable's name independently.
 

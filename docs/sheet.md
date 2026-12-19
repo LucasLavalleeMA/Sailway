@@ -41,6 +41,36 @@ in a block. Formats move with a block when it is moved or swapped.
 
 ## CSV
 
-Use Import CSV on Home or the File tab, or drop a `.csv` file onto the sheet. Each column becomes a
+Use Import on Home or the File tab, or drop a `.csv` file onto the sheet. Each column becomes a
 variable. Export CSV writes the visible values. Imported data is plain values; it is not linked to the
 file.
+
+## Linked data
+
+File > Data > **Link data** picks a CSV or Excel (`.xlsx`) file and adds one variable per column. The
+values are written into the text like any other data, so the workspace still evaluates the same on any
+computer, and three properties record where they came from:
+
+```text
+Temp = [20, 21.5, 23]
+Temp.Source = "data.csv"
+Temp.SourceColumn = "Temp (C)"
+Temp.SourceSheet = "Sheet1"
+```
+
+`SourceColumn` is the header text (matched without regard to case) or the 1-based column number for
+files without a header. A header such as `Temp (C)` also sets `Unit`. `SourceSheet` appears for
+Excel files and defaults to the first sheet.
+
+- **Refresh** re-reads every linked file and rewrites the linked variables in one undo step. Columns that
+  are missing or files that cannot be found are listed in the status bar and left unchanged.
+- **Relink** asks for the file again when it was moved, or when the workspace was opened on another
+  computer. Only the file name is saved in the workspace; this computer remembers where the file is.
+- Edit `Source`, `SourceColumn` or `SourceSheet` in the text to point a variable somewhere else, or
+  delete the lines to unlink it.
+
+## Export
+
+File > Export writes **Excel** (an `.xlsx` with the sheet, number formats, fonts, fills, borders,
+column widths, the graphs as pictures and a second sheet holding the workspace text), **Print / PDF**
+(a report with the sheet, graphs and text; choose Save as PDF in the print dialog, Ctrl+P) and **CSV**.

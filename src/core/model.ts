@@ -32,6 +32,10 @@ export interface VariableFormat {
   Unit?: string;
   /** Alignment of the variable's name cell, independent of its values. */
   HeaderAlignment?: 'left' | 'center' | 'right';
+  /** Linked data: x.Source (file name), x.SourceColumn (header or 1-based position), x.SourceSheet (Excel sheet). */
+  Source?: string;
+  SourceColumn?: string;
+  SourceSheet?: string;
 }
 
 export interface GraphNode {

@@ -27,7 +27,7 @@ function splitComment(line: string): [string, string] {
 }
 
 /** MATLAB-style property names: `x.FontWeight = "bold"`, `x.Color = "#c00000"`. */
-export const FORMAT_KEYS = ['FontWeight', 'FontAngle', 'FontUnderline', 'Color', 'BackgroundColor', 'HorizontalAlignment', 'FontSize', 'Collapsed', 'Column', 'Row', 'NumberFormat', 'Decimals', 'AlignDecimal', 'Unit', 'HeaderAlignment'] as const;
+export const FORMAT_KEYS = ['FontWeight', 'FontAngle', 'FontUnderline', 'Color', 'BackgroundColor', 'HorizontalAlignment', 'FontSize', 'Collapsed', 'Column', 'Row', 'NumberFormat', 'Decimals', 'AlignDecimal', 'Unit', 'HeaderAlignment', 'Source', 'SourceColumn', 'SourceSheet'] as const;
 export type FormatKey = (typeof FORMAT_KEYS)[number];
 
 function parseFormatValue(key: string, expression: string): unknown {
@@ -40,6 +40,7 @@ function parseFormatValue(key: string, expression: string): unknown {
     case 'NumberFormat': if (value !== 'general' && value !== 'number' && value !== 'percent' && value !== 'scientific') throw bad(); break;
     case 'Decimals': if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 12) throw bad(); break;
     case 'Unit': if (typeof value !== 'string' || value.length > 24) throw bad(); break;
+    case 'Source': case 'SourceColumn': case 'SourceSheet': if (typeof value !== 'string' || !value.trim() || value.length > 260) throw bad(); break;
     case 'AlignDecimal': if (typeof value !== 'boolean') throw bad(); break;
     case 'HeaderAlignment': case 'HorizontalAlignment': if (value !== 'left' && value !== 'center' && value !== 'right') throw bad(); break;
     case 'FontUnderline': case 'Collapsed': if (typeof value !== 'boolean') throw bad(); break;

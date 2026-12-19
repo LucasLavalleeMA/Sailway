@@ -265,3 +265,121 @@ test('latexToExpression turns equation-box matrices into Sailway notation', asyn
   assert.equal(latexToExpression('d=\\det\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}', toAscii), 'd=det([[1, 2], [3, 4]])');
   assert.equal(latexToExpression('P=2\\begin{pmatrix}1&0\\\\0&1\\end{pmatrix}', toAscii), 'P=2 * [[1, 0], [0, 1]]');
 });
+
+const outputOf = (s, name) => {
+  const node = s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === name));
+  return node.outputs.find((o) => o.name === name).value;
+};
+const toArr = (v) => (v && typeof v.toArray === 'function' ? v.toArray() : v);
+const close = (actual, expected, tol = 1e-6) => assert.ok(Math.abs(actual - expected) < tol, `${actual} is not within ${tol} of ${expected}`);
+
+test('solvers: fzero, solve, fsolve and minimisation', () => {
+  const s = store('f(x) = x^2 - 2\nr = fzero(f, 1)\nr2 = fzero(f, [0, 3])\nr3 = solve("x^3 = 27", 2)\nA = [[2, 1], [1, 3]]\nb = [3, 5]\nv = solve(A, b)\nF(x) = [x[1]^2 + x[2]^2 - 1, x[1] - x[2]]\nq = fsolve(F, [1, 0.5])\nm = fminbnd("(x-2)^2 + 1", 0, 5)\nn = fminsearch("(x[1]-1)^2 + (x[2]+2)^2", [0, 0])\n');
+  assert.equal(s.parseError.value, null);
+  close(outputOf(s, 'r'), Math.SQRT2, 1e-9);
+  close(outputOf(s, 'r2'), Math.SQRT2, 1e-9);
+  close(outputOf(s, 'r3'), 3, 1e-9);
+  const v = toArr(outputOf(s, 'v')); close(v[0], 0.8); close(v[1], 1.4);
+  const q = toArr(outputOf(s, 'q')); close(q[0], Math.SQRT1_2, 1e-6); close(q[1], Math.SQRT1_2, 1e-6);
+  close(outputOf(s, 'm'), 2, 1e-6);
+  const n = toArr(outputOf(s, 'n')); close(n[0], 1, 1e-4); close(n[1], -2, 1e-4);
+});
+
+test('solvers: polynomials, fitting, interpolation and integration', () => {
+  const s = store('x = [0, 1, 2, 3, 4]\ny = [1, 3, 7, 13, 21]\np = polyfit(x, y, 2)\nyy = polyval(p, 5)\nrt = roots([1, -3, 2])\nci = roots([1, 0, 1])\nit = interp1(x, y, 2.5)\nt = trapz(x, y)\nI = integral("x^2", 0, 3)\nI2 = integral("exp(-x^2)", -Infinity, Infinity)\nd = polyder([1, 2, 3])\nfit = lsqcurvefit("p[1] * exp(p[2] * x)", [1, 0.1], [0, 1, 2, 3], [2, 5.436563656918090, 14.778112197861300, 40.171073846375336])\n');
+  assert.equal(s.parseError.value, null);
+  const p = toArr(outputOf(s, 'p')); close(p[0], 1, 1e-9); close(p[1], 1, 1e-9); close(p[2], 1, 1e-9);
+  close(outputOf(s, 'yy'), 31, 1e-8);
+  const rt = toArr(outputOf(s, 'rt')); close(rt[0], 1, 1e-9); close(rt[1], 2, 1e-9);
+  const ci = toArr(outputOf(s, 'ci')); assert.equal(ci.length, 2); close(ci[0].im, -1, 1e-9); close(ci[1].im, 1, 1e-9);
+  close(outputOf(s, 'it'), 10, 1e-9);
+  close(outputOf(s, 't'), 2 + 5 + 10 + 17, 1e-9);
+  close(outputOf(s, 'I'), 9, 1e-8);
+  close(outputOf(s, 'I2'), Math.sqrt(Math.PI), 1e-7);
+  const d = toArr(outputOf(s, 'd')); close(d[0], 2); close(d[1], 2);
+  const fit = toArr(outputOf(s, 'fit')); close(fit[0], 2, 1e-5); close(fit[1], 1, 1e-5);
+});
+
+test('Excel export carries values, number formats, fills, borders and the script', async () => {
+  const outfile = join(process.cwd(), 'node_modules', '.sailway-test', 'exportExcel.mjs');
+  await build({ entryPoints: ['src/exportExcel.ts'], bundle: true, format: 'esm', platform: 'node', outfile, logLevel: 'silent', external: ['plotly.js-dist-min', 'exceljs'] });
+  const { workbookBytes } = await import(pathToFileURL(outfile).href);
+  const { default: ExcelJS } = await import('exceljs');
+  const text = 'x = [1, 2, 3]\ny = x * 1.23456\ny.Decimals = 2\ny.Unit = "m"\nFormat("B2:B3", BackgroundColor="#ffe8a3", Borders="TRBL")\n';
+  const s = store(text);
+  assert.equal(s.parseError.value, null);
+  const bytes = await workbookBytes(s.workspace.value, s.text.value);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(bytes);
+  const sheet = wb.getWorksheet('Sheet');
+  assert.equal(sheet.getCell('A1').value, 'x');
+  assert.equal(sheet.getCell('B1').value, 'y (m)');
+  assert.equal(sheet.getCell('A2').value, 1);
+  close(sheet.getCell('B3').value, 2.46912, 1e-9);
+  assert.equal(sheet.getCell('B3').numFmt, '0.00');
+  assert.equal(sheet.getCell('B2').fill.fgColor.argb, 'FFFFE8A3');
+  assert.equal(sheet.getCell('B2').border.left.style, 'thin');
+  assert.equal(wb.getWorksheet('Workspace text').getCell('A2').value, 'y = x * 1.23456');
+});
+
+test('linked data: link, refresh from changed file, missing column, units', async () => {
+  const outfile = join(process.cwd(), 'node_modules', '.sailway-test', 'linkedData.mjs');
+  await build({ entryPoints: ['src/core/linkedData.ts'], bundle: true, format: 'esm', platform: 'node', outfile, logLevel: 'silent' });
+  const { linkColumns, linkedVariables, refreshLinks, tableFromRows } = await import(pathToFileURL(outfile).href);
+  const first = [['Time (s)', 'Temp'], ['0', '20'], ['1', '21.5'], ['2', '23']];
+  const s = store('k = 2\n');
+  const linked = linkColumns(s.text.value, s.workspace.value, { source: 'data.csv', rows: first });
+  assert.deepEqual(linked.added, ['Time', 'Temp']);
+  assert.ok(s.replaceFromText(linked.text), s.parseError.value);
+  assert.deepEqual(outputOf(s, 'Time').toArray?.() ?? outputOf(s, 'Time'), [0, 1, 2]);
+  const time = s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === 'Time')).format;
+  assert.equal(time.Unit, 's');
+  assert.equal(time.Source, 'data.csv');
+  assert.equal(time.SourceColumn, 'Time (s)');
+  const links = linkedVariables(s.workspace.value);
+  assert.equal(links.length, 2);
+  // Linking the same file again adds nothing.
+  assert.equal(linkColumns(s.text.value, s.workspace.value, { source: 'data.csv', rows: first }).added.length, 0);
+  // The file changes: Temp gets a new row, Time loses its header text match case.
+  const second = [['time (s)', 'Temp'], ['0', '20'], ['1', '21.5'], ['2', '23'], ['3', '24']];
+  const formulaOf = (symbol) => s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === symbol)).outputs[0].formula;
+  const report = refreshLinks(s.text.value, links, new Map([['data.csv', tableFromRows(second)]]), formulaOf);
+  assert.deepEqual(report.updated.sort(), ['Temp', 'Time']);
+  assert.ok(s.replaceFromText(report.text), s.parseError.value);
+  assert.deepEqual(toArr(outputOf(s, 'Temp')), [20, 21.5, 23, 24]);
+  // Nothing changes on a second refresh.
+  const again = refreshLinks(s.text.value, linkedVariables(s.workspace.value), new Map([['data.csv', tableFromRows(second)]]), (symbol) => s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === symbol)).outputs[0].formula);
+  assert.equal(again.updated.length, 0);
+  assert.equal(again.unchanged.length, 2);
+  // A missing column or file is reported and leaves the data alone.
+  const broken = refreshLinks(s.text.value, linkedVariables(s.workspace.value), new Map([['data.csv', tableFromRows([['Other'], ['1']])]]), formulaOf);
+  assert.equal(broken.problems.length, 2);
+  assert.equal(broken.text, s.text.value);
+  assert.equal(refreshLinks(s.text.value, links, new Map(), formulaOf).problems.length, 2);
+});
+
+test('linked data: files without a header link by column position', async () => {
+  const { linkColumns, tableFromRows, findColumn } = await import(pathToFileURL(join(process.cwd(), 'node_modules', '.sailway-test', 'linkedData.mjs')).href);
+  const table = tableFromRows([['1', '2'], ['3', '4']]);
+  assert.equal(table.hasHeader, false);
+  assert.deepEqual(findColumn(table, '2').items, [2, 4]);
+  const s = store('');
+  const { text } = linkColumns(s.text.value, s.workspace.value, { source: 'raw.csv', rows: [['1', '2'], ['3', '4']] });
+  assert.match(text, /SourceColumn = "2"/);
+});
+
+test('reading an Excel workbook gives rows and sheet names', async () => {
+  const outfile = join(process.cwd(), 'node_modules', '.sailway-test', 'tableFile.mjs');
+  await build({ entryPoints: ['src/tableFile.ts'], bundle: true, format: 'esm', platform: 'node', outfile, logLevel: 'silent', external: ['exceljs'] });
+  const { readRows } = await import(pathToFileURL(outfile).href);
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  const a = wb.addWorksheet('Run1'); a.addRow(['Speed (m/s)', 'Note']); a.addRow([3.5, 'ok']); a.addRow([{ formula: 'A2*2', result: 7 }, 'twice']);
+  const b = wb.addWorksheet('Run2'); b.addRow(['Speed']); b.addRow([9]);
+  const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
+  const first = await readRows('book.xlsx', bytes);
+  assert.deepEqual(first.sheets, ['Run1', 'Run2']);
+  assert.deepEqual(first.rows, [['Speed (m/s)', 'Note'], ['3.5', 'ok'], ['7', 'twice']]);
+  assert.deepEqual((await readRows('book.xlsx', bytes, 'Run2')).rows, [['Speed'], ['9']]);
+  assert.deepEqual((await readRows('t.csv', new TextEncoder().encode('a,b\n1,2\n'))).rows, [['a', 'b'], ['1', '2']]);
+});

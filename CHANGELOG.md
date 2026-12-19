@@ -12,6 +12,9 @@
 - Borders and table styles in the Home ribbon now also work on selected nodes.
 - Graphs on the sheet snap to cells, scroll with the grid and are saved as `cell=` and `span=`.
 - Matrices from the equation box are inserted as `[[1, 2], [3, 4]]` (vectors as `[1, 2, 3]`).
+- Linked data: link CSV or Excel columns as variables (`x.Source`, `x.SourceColumn`, `x.SourceSheet`), then Refresh or Relink from the File tab.
+- Solvers and numerical tools: `solve`, `fzero`, `fsolve`, `fminbnd`, `fminsearch`, `polyfit`, `polyval`, `polyder`, `polyint`, `roots`, `lsqcurvefit`, `rsquared`, `interp1`, `trapz`, `cumtrapz` and `integral`.
+- Export to Excel (.xlsx with formatting, graphs and the workspace text) and Print / PDF reports, from File > Export.
 
 ### Fixed
 
