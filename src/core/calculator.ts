@@ -233,6 +233,11 @@ export function writePlotCommand(text: string, plot: PlotGraph, previous?: PlotG
   }
   if (!previous || plot.position.x !== previous.position.x || plot.position.y !== previous.position.y) options.set('pos', `(${plot.position.x}, ${plot.position.y})`);
   if (!previous || plot.size.width !== previous.size.width || plot.size.height !== previous.size.height) options.set('size', `(${plot.size.width}, ${plot.size.height})`);
+  const sameSheet = previous && previous.sheet?.col === plot.sheet?.col && previous.sheet?.row === plot.sheet?.row && previous.sheet?.cols === plot.sheet?.cols && previous.sheet?.rows === plot.sheet?.rows;
+  if (!sameSheet) {
+    if (plot.sheet) { options.set('cell', `(${plot.sheet.col}, ${plot.sheet.row})`); options.set('span', `(${plot.sheet.cols}, ${plot.sheet.rows})`); }
+    else { options.delete('cell'); options.delete('span'); }
+  }
   let nameProperty = -1;
   if (previous?.alias && plot.title !== previous.title) {
     for (let i = previous.line; i < lines.length; i++) {
@@ -342,9 +347,16 @@ function createCalculatorReader(metadata: Workspace) {
         }
         const pos = options.has('pos') ? pair(options.get('pos')!, scope, 'pos', definitions, failures) : [Number.NaN, Number.NaN];
         const size = options.has('size') ? pair(options.get('size')!, scope, 'size', definitions, failures) : [600, 400];
+        let sheet: PlotGraph['sheet'];
+        if (options.has('cell') || options.has('span')) {
+          const cell = options.has('cell') ? pair(options.get('cell')!, scope, 'cell', definitions, failures) : [0, 0];
+          const span = options.has('span') ? pair(options.get('span')!, scope, 'span', definitions, failures) : [7, 18];
+          if (![...cell, ...span].every(Number.isInteger) || cell.some((value) => value < 0) || span.some((value) => value < 1)) throw new Error('cell must be whole non-negative numbers and span at least 1 by 1');
+          sheet = { col: cell[0], row: cell[1], cols: span[0], rows: span[1] };
+        }
         const settings: PlotSettings = { ...DEFAULT_PLOT_SETTINGS };
         for (const [key, expression] of options) {
-          if (['x', 'pos', 'size', 'name'].includes(key)) continue;
+          if (['x', 'pos', 'size', 'name', 'cell', 'span'].includes(key)) continue;
           let value: unknown;
           const parsed = math.parse(expression);
           parsed.traverse((child) => {
@@ -360,7 +372,7 @@ function createCalculatorReader(metadata: Workspace) {
         }
         const plot: PlotGraph = { id: alias ? `plot-${alias}` : `plot-line-${lineNumber}`, line: lineNumber, ...(alias ? { alias } : {}),
           title: options.has('name') ? stringValue(options.get('name')!) : alias ?? 'Graph', xSymbol: x, ySymbol: y, series,
-          position: { x: pos[0], y: pos[1] }, size: { width: size[0], height: size[1] }, settings };
+          position: { x: pos[0], y: pos[1] }, size: { width: size[0], height: size[1] }, ...(sheet ? { sheet } : {}), settings };
         plots.push(plot);
         if (alias) plotAliases.set(alias, plot);
         return { kind: 'plot', plot };

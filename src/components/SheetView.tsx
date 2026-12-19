@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { SheetGraph, type SheetGeometry, type SheetRect } from './SheetGraph';
 import { SuggestInput } from './SuggestInput';
 import { resizeLiteral } from '../core/sheet';
 import { signal, useSignal, type Signal } from '@preact/signals';
 import type { CellFormat, GridRange } from '../core/model';
-import { cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
+import { cellFormatStyle, cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
 import type { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
 import {
@@ -47,8 +48,9 @@ const key = (c: number, r: number) => `${c},${r}`;
  * sits in the block's first row and the data below it. Spots are stored as `x.Column` / `x.Row`
  * lines in the text, so the text stays the single source of truth.
  */
-export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
+export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraphSettings }: {
   store: WorkspaceStore;
+  onGraphSettings?: (id: string) => void;
   onCsv?: (file: File) => void;
   selectedVar: Signal<string | null>;
   actions: { current: SheetActions | null };
@@ -82,8 +84,36 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
     const spot = key(column.gridCol, column.gridRow + 1 + Math.max(1, column.rowCount));
     if (column.literal && !cells.has(spot)) cells.set(spot, { column, kind: 'data', dr: Math.max(1, column.rowCount), ext: true });
   }
-  const totalCols = Math.max(usedCols + 2, Math.ceil((viewWidth.value - ROW_HEAD) / CELL_W));
-  const rowCount = Math.max(MIN_ROWS, usedRows + 12);
+  // Graphs without a saved spot stack to the right of the variables.
+  const plots = store.workspace.value.plots ?? [];
+  const graphRects = new Map<string, SheetRect>();
+  let nextRow = 0;
+  for (const plot of plots) {
+    const rect = plot.sheet ?? { col: usedCols + 1, row: nextRow, cols: 7, rows: 18 };
+    if (!plot.sheet) nextRow += rect.rows + 1;
+    graphRects.set(plot.id, rect);
+  }
+  let graphCols = 0, graphRows = 0;
+  for (const rect of graphRects.values()) { graphCols = Math.max(graphCols, rect.col + rect.cols); graphRows = Math.max(graphRows, rect.row + rect.rows); }
+  const totalCols = Math.max(usedCols + 2, graphCols + 2, Math.ceil((viewWidth.value - ROW_HEAD) / CELL_W));
+  const rowCount = Math.max(MIN_ROWS, usedRows + 12, graphRows + 4);
+  const geometry = useSignal<SheetGeometry | null>(null);
+  const lastGeometry = useRef('');
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const box = wrap.getBoundingClientRect();
+    const round = (value: number) => Math.round(value * 10) / 10;
+    const letters = [...wrap.querySelectorAll('thead th.sheet-letter')].map((item) => item.getBoundingClientRect());
+    const lines = [...wrap.querySelectorAll('tbody > tr')].map((item) => item.getBoundingClientRect());
+    if (!letters.length || !lines.length) return;
+    const colEdges = [...letters.map((rect) => round(rect.left - box.left + wrap.scrollLeft)), round(letters[letters.length - 1].right - box.left + wrap.scrollLeft)];
+    const rowEdges = [...lines.map((rect) => round(rect.top - box.top + wrap.scrollTop)), round(lines[lines.length - 1].bottom - box.top + wrap.scrollTop)];
+    const signature = JSON.stringify([colEdges, rowEdges]);
+    if (signature === lastGeometry.current) return;
+    lastGeometry.current = signature;
+    geometry.value = { colEdges, rowEdges };
+  });
   const at = (c: number, r: number) => cells.get(key(c, r));
 
   const current = sel.value;
@@ -705,20 +735,8 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
       if (info?.kind === 'name' && column) { classes.push('b-top'); if (column.sub === 0) classes.push('b-left'); classes.push('b-right'); }
       const fmt = cellFormats[cellKey(c, r)];
       if (fmt) {
-        const edges = fmt.borders;
-        const line = `1px ${fmt.borderStyle === 'double' ? 'double' : fmt.borderStyle ?? 'solid'} ${fmt.borderColor ?? '#202020'}`;
-        style = {
-          ...style,
-          ...(fmt.alignment ? { textAlign: fmt.alignment } : {}),
-          ...(fmt.textColor ? { color: fmt.textColor } : {}),
-          ...(fmt.fillColor ? { backgroundColor: fmt.fillColor } : {}),
-          ...(fmt.fontSize ? { fontSize: `${fmt.fontSize}px` } : {}),
-          ...(fmt.bold !== undefined ? { fontWeight: fmt.bold ? 700 : 400 } : {}),
-          ...(fmt.italic !== undefined ? { fontStyle: fmt.italic ? 'italic' : 'normal' } : {}),
-          ...(fmt.underline !== undefined ? { textDecoration: fmt.underline ? 'underline' : 'none' } : {}),
-          ...(edges ? { borderTop: edges.top ? line : '1px solid transparent', borderRight: edges.right ? line : '1px solid transparent', borderBottom: edges.bottom ? line : '1px solid transparent', borderLeft: edges.left ? line : '1px solid transparent' } : {}),
-        };
-        if (edges) classes.push('cell-bordered');
+        style = { ...style, ...cellFormatStyle(fmt) };
+        if (fmt.borders) classes.push('cell-bordered');
       }
       if (inSelection(c, r)) classes.push('cell-selected');
       if (isActive) classes.push('cell-active');
@@ -801,6 +819,13 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
           </thead>
           <tbody>{rows}</tbody>
         </table>
+        {geometry.value && plots.length > 0 && (
+          <div class="sheet-graph-layer">
+            {plots.map((plot) => (
+              <SheetGraph key={plot.id} store={store} plot={plot} rect={graphRects.get(plot.id)!} geometry={geometry.value!} onSelect={() => { selectedVar.value = null; }} onSettings={onGraphSettings} onFail={onError} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -97,6 +97,10 @@ G = Graph(y, Series(z, "Second", "#0073d4"), x=x, type="line", showLegend=true)
 G.name = "Comparison"
 ```
 
+On the sheet a graph sits on whole cells: `cell=(col, row)` is its top-left cell (0-based, so A1 is `(0, 0)`)
+and `span=(cols, rows)` its size in cells. Dragging or resizing a graph on the sheet snaps it to the grid and
+rewrites these two options. `pos=` and `size=` place it on the node canvas.
+
 The first argument is the primary Y variable, extra `Series(variable, "label", "#rrggbb")` arguments
 add lines, and `x=` supplies the X values (indices if omitted). The full list of options is in
 [Nodes and graphs](nodes-and-graphs.md#plot-settings).

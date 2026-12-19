@@ -253,8 +253,8 @@
 
 .node-header { gap: 5px; padding: 0 6px 0 8px; }
 .node-header .node-action { width: 20px; height: 20px; }
-.node-header .node-type { display: none; }
-.node-card:hover .node-header .node-type, .node-selected .node-header .node-type { display: block; }
+.node-header .node-type { visibility: hidden; }
+.node-card:hover .node-header .node-type, .node-selected .node-header .node-type { visibility: visible; }
 
 /* Freeform sheet: each variable is a bounded block with a draggable name cell. */
 .sheet-free { table-layout: fixed; width: 100%; }
@@ -568,3 +568,12 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 :is(.theme-dark, .theme-honey) .sail-graph-view { border-color: var(--t-line); }
 :is(.theme-dark, .theme-honey) .sail-graph-view > header { background: var(--t-surface2); color: var(--t-text); }
 .theme-honey .column-heading .editable-name.variable-name { color: #fff3dc; }
+.theme-honey .rb-field input, .theme-honey .table-style-button { background: var(--t-field); color: var(--chrome-text); border-color: var(--chrome-line); }
+.theme-honey .table-style-button:hover:not(:disabled) { border-color: var(--accent); }
+.theme-honey .table-style-button:disabled { opacity: .7; }
+
+/* Graphs on the sheet sit on whole cells and scroll with the grid. */
+.sheet-wrap { position: relative; }
+.sheet-graph-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 3; }
+.sheet-graph { z-index: 3; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
+.sheet-graph-moving { outline: 2px dashed #0073d4; outline-offset: -2px; opacity: .9; }

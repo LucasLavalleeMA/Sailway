@@ -282,12 +282,12 @@ export class WorkspaceStore {
     this.selectedPlotId.value = id;
   }
 
-  updatePlot(id: string, patch: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'ySymbol' | 'series' | 'position' | 'size' | 'settings'>>): void {
+  updatePlot(id: string, patch: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'ySymbol' | 'series' | 'position' | 'size' | 'sheet' | 'settings'>>): void {
     if (!this.calculatorMode || this.parseError.value) throw new Error('Fix the workspace text before changing a graph');
     const old = this.workspace.value.plots?.find((plot) => plot.id === id);
     if (!old) throw new Error(`Unknown graph "${id}"`);
     const next = { ...old, ...patch };
-    if (!Number.isFinite(next.position.x) || !Number.isFinite(next.position.y) || !Number.isFinite(next.size.width) || !Number.isFinite(next.size.height) || next.size.width <= 0 || next.size.height <= 0) throw new Error('Graph position and size must be finite and size positive');
+    if (('position' in patch || 'size' in patch) && (!Number.isFinite(next.position.x) || !Number.isFinite(next.position.y) || !Number.isFinite(next.size.width) || !Number.isFinite(next.size.height) || next.size.width <= 0 || next.size.height <= 0)) throw new Error('Graph position and size must be finite and size positive');
     this.applyPlotText(writePlotCommand(this.text.value, next, old));
   }
 

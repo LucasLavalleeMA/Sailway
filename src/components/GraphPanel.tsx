@@ -26,7 +26,7 @@ const fieldLabels: Partial<Record<keyof PlotSettings, string>> = {
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-function PlotFigure({ store, plot }: { store: WorkspaceStore; plot: PlotGraph }) {
+export function PlotFigure({ store, plot }: { store: WorkspaceStore; plot: PlotGraph }) {
   const ref = useRef<HTMLDivElement>(null);
   const plotlyRef = useRef<typeof import('plotly.js-dist-min').default>();
   const [error, setError] = useState('');

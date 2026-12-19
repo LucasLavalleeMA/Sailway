@@ -75,6 +75,8 @@ export interface PlotGraph {
   series: PlotSeries[];
   position: Point;
   size: Size;
+  /** Where the graph sits on the sheet, snapped to cells: top-left cell and size in cells (0-based). */
+  sheet?: { col: number; row: number; cols: number; rows: number };
   settings: PlotSettings;
 }
 

@@ -245,3 +245,23 @@ test('scalar functions apply element by element, in radians and degrees', () => 
   assert.deepEqual(arr('q'), [2, 3]);
   assert.ok(Math.abs(arr('i')[1] - 90) < 1e-9);
 });
+
+test('Graph cell and span options place a graph on sheet cells and round-trip', () => {
+  const s = store('x = [1, 2, 3]\ny = x * 2\nG = Graph(y, x=x, cell=(3, 4), span=(6, 12))\n');
+  const plot = s.workspace.value.plots[0];
+  assert.deepEqual(plot.sheet, { col: 3, row: 4, cols: 6, rows: 12 });
+  s.updatePlot(plot.id, { sheet: { col: 5, row: 1, cols: 8, rows: 10 } });
+  assert.match(s.text.value, /cell=\(5, 1\), span=\(8, 10\)/);
+  assert.deepEqual(s.workspace.value.plots[0].sheet, { col: 5, row: 1, cols: 8, rows: 10 });
+  assert.throws(() => store('x = [1]\nG = Graph(x, cell=(1.5, 0))\n').workspace.value.plots[0]);
+});
+
+test('latexToExpression turns equation-box matrices into Sailway notation', async () => {
+  const { latexToExpression } = await bundle('src/matrixLatex.ts', 'matrixLatex');
+  const toAscii = (latex) => latex.replace(/\\xi_\{(\d+)\}/g, 'xi_$1').replace(/\\det/g, 'det').replace(/\\cdot/g, '*').replace(/\s*=\s*/g, '=');
+  assert.equal(latexToExpression('M=\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}', toAscii), 'M=[[1, 2], [3, 4]]');
+  assert.equal(latexToExpression('c=\\begin{bmatrix}1\\\\2\\\\3\\end{bmatrix}', toAscii), 'c=[1, 2, 3]');
+  assert.equal(latexToExpression('r=\\begin{pmatrix}1&2&3\\end{pmatrix}', toAscii), 'r=[[1, 2, 3]]');
+  assert.equal(latexToExpression('d=\\det\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}', toAscii), 'd=det([[1, 2], [3, 4]])');
+  assert.equal(latexToExpression('P=2\\begin{pmatrix}1&0\\\\0&1\\end{pmatrix}', toAscii), 'P=2 * [[1, 0], [0, 1]]');
+});

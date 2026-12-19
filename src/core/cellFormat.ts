@@ -192,3 +192,21 @@ export function splitArguments(text: string): string[] {
   parts.push(text.slice(start).trim());
   return parts.filter((part) => part.length);
 }
+
+/** Inline CSS for one decorated cell (shared by the sheet and the node view). */
+export function cellFormatStyle(fmt: CellFormat | undefined): Record<string, string | number> {
+  if (!fmt) return {};
+  const edges = fmt.borders;
+  const line = `1px ${fmt.borderStyle ?? 'solid'} ${fmt.borderColor ?? '#202020'}`;
+  const none = '1px solid transparent';
+  return {
+    ...(fmt.alignment ? { textAlign: fmt.alignment } : {}),
+    ...(fmt.textColor ? { color: fmt.textColor } : {}),
+    ...(fmt.fillColor ? { backgroundColor: fmt.fillColor } : {}),
+    ...(fmt.fontSize ? { fontSize: `${fmt.fontSize}px` } : {}),
+    ...(fmt.bold !== undefined ? { fontWeight: fmt.bold ? 700 : 400 } : {}),
+    ...(fmt.italic !== undefined ? { fontStyle: fmt.italic ? 'italic' : 'normal' } : {}),
+    ...(fmt.underline !== undefined ? { textDecoration: fmt.underline ? 'underline' : 'none' } : {}),
+    ...(edges ? { borderTop: edges.top ? line : none, borderRight: edges.right ? line : none, borderBottom: edges.bottom ? line : none, borderLeft: edges.left ? line : none } : {}),
+  };
+}

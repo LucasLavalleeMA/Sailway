@@ -5,10 +5,16 @@
 ### Added
 
 - Honey theme, and the Text and Node editors now follow the selected theme.
+- Numbers in the Node view use the variable's number format, and per-cell borders, fills and table styles show there too.
+- Borders and table styles in the Home ribbon now also work on selected nodes.
+- Graphs on the sheet snap to cells, scroll with the grid and are saved as `cell=` and `span=`.
+- Matrices from the equation box are inserted as `[[1, 2], [3, 4]]` (vectors as `[1, 2, 3]`).
 
 ### Fixed
 
 - Preferences and Help text was unreadable in the dark theme.
+- Honey theme: unreadable Symbol and Unit fields and table-style labels.
+- The node close and collapse buttons stay right-aligned.
 - Saving is no longer blocked by text left in an entry field.
 
 ### Changed

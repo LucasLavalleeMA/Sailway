@@ -25,7 +25,7 @@ reproducible.
 
 Open the Graph pane or write `Graph(...)` in the text. The plot types are line, scatter, bar,
 histogram, box, area, heatmap, contour and surface. Plots can sit on the node canvas as graph nodes
-and in the Graph pane.
+and in the Graph pane. On the sheet they snap to cells and scroll with the grid (`cell=` and `span=` in the Graph line).
 
 ### Plot settings
 

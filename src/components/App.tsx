@@ -6,16 +6,17 @@ import { cellRowHeight, editLiteralValue, isLiteralCell, valueRows } from '../co
 import { loadPreferences, savePreferences, type Preferences } from '../prefs';
 import { readAngleMode, writeAngleMode } from '../core/calculator';
 import type { AngleMode } from '../core/angles';
-import type { CellModel, GraphNode, Point, PortRef, VariableFormat, Workspace } from '../core/model';
+import type { CellFormat, CellModel, GraphNode, Point, PortRef, VariableFormat, Workspace } from '../core/model';
 import { GraphPanel, GraphView } from './GraphPanel';
 import { FunctionMenu, Icon, RibbonButton, RibbonColor, RibbonGroup, RibbonSelect, RibbonTabs, type RibbonTab } from './Ribbon';
 import { HomeView } from './HomeView';
+import { latexToExpression } from '../matrixLatex';
 import { startupWorkspace } from '../desktop';
 import { type Template } from '../core/templates';
 import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, rememberFile, writeRecentFiles, type RecentFile } from '../recentFiles';
 import { SheetView, sheetSelection, type SheetActions } from './SheetView';
-import { TABLE_STYLES, type TableStyle } from '../core/cellFormat';
-import { csvToDefinitions, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
+import { TABLE_STYLES, cellFormatStyle, cellKey, formatSelection, formatTableSelection, type TableStyle } from '../core/cellFormat';
+import { csvToDefinitions, formatNumber, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
 import { FUNCTION_HELP, mathFunctionHelp } from '../core/spreadsheetFunctions';
 import { calculatorToWorkspace, renameSymbolInLines } from '../core/calculator';
 
@@ -282,6 +283,11 @@ function EditableName({ value, kind, color, onSave, dragThrough }: {
   );
 }
 
+/** What a value cell shows: numbers follow the variable's number format, exactly like the sheet. */
+function shownValue(value: unknown, format?: VariableFormat): string {
+  return typeof value === 'number' && format ? formatNumber(value, format) : cellValue(value);
+}
+
 function cellValue(value: unknown): string {
   if (value === undefined || value === null) return '';
   if (typeof value === 'string') return value;
@@ -292,10 +298,12 @@ function cellValue(value: unknown): string {
 
 type ResizeAxis = 'x' | 'y' | 'xy';
 
-function ValueGrid({ value, onEdit, format, collapsed, onExpand, preview, resizable, onResizeStart }: {
+function ValueGrid({ value, onEdit, format, cellFormatAt, collapsed, onExpand, preview, resizable, onResizeStart }: {
   value: unknown;
   onEdit?: (row: number, column: number, input: string) => void;
   format?: VariableFormat;
+  /** Per-cell decoration (borders, fills, table styles) for the cell at this row and column of the value. */
+  cellFormatAt?: (row: number, column: number) => CellFormat | undefined;
   collapsed?: boolean;
   onExpand?: () => void;
   preview?: { rows: number; cols: number; cellW: number } | null;
@@ -332,11 +340,13 @@ function ValueGrid({ value, onEdit, format, collapsed, onExpand, preview, resiza
                   role="cell"
                   aria-label={`Value row ${rowIndex + 1} column ${columnIndex + 1}`}
                   key={`${columnIndex}-${cellValue(item)}`}
-                  style={style}
-                  defaultValue={cellValue(item)}
+                  style={{ ...style, ...cellFormatStyle(cellFormatAt?.(rowIndex, columnIndex)) }}
+                  defaultValue={shownValue(item, format)}
+                  onFocus={(event) => { event.currentTarget.value = cellValue(item); }}
+                  onBlur={(event) => { event.currentTarget.value = shownValue(item, format); }}
                   onChange={(event) => onEdit(rowIndex, columnIndex, event.currentTarget.value)}
                 />
-              ) : <span role="cell" key={columnIndex} class={cls} style={{ ...style, ...fixed }} title={cellValue(item)}>{cellValue(item)}</span>;
+              ) : <span role="cell" key={columnIndex} class={cls} style={{ ...style, ...cellFormatStyle(cellFormatAt?.(rowIndex, columnIndex)), ...fixed }} title={cellValue(item)}>{shownValue(item, format)}</span>;
             })}
           </div>
         ))}
@@ -801,7 +811,25 @@ function App() {
     if (cellMode()) sheetActions.current!.format({}, undefined, true);
     else applyFormat({ FontWeight: null, FontAngle: null, FontUnderline: null, Color: null, BackgroundColor: null, HorizontalAlignment: null, FontSize: null, HeaderAlignment: null, NumberFormat: null, Decimals: null, AlignDecimal: null, Unit: null });
   };
-  const applyBorders = (mode: 'all' | 'outer' | 'none') => sheetActions.current?.format({ borderStyle: borderStyle.value, borderColor: borderColor.value }, mode);
+  /** Without the sheet, borders and table styles decorate the whole block of each selected variable. */
+  const blockRanges = () => {
+    const ids = new Set(selectedNodeIds());
+    const own = sheetColumns(store.workspace.value).filter((column) => ids.has(column.nodeId));
+    const byNode = new Map<string, typeof own>();
+    for (const column of own) byNode.set(column.nodeId, [...(byNode.get(column.nodeId) ?? []), column]);
+    return [...byNode.values()].map((columns) => ({ x: columns[0].gridCol, y: columns[0].gridRow, width: columns.length, height: 1 + Math.max(1, columns[0].rowCount) }));
+  };
+  const canDecorate = () => cellMode() || selectedNodeIds().length > 0;
+  const applyBorders = (mode: 'all' | 'outer' | 'none') => {
+    if (cellMode()) { sheetActions.current?.format({ borderStyle: borderStyle.value, borderColor: borderColor.value }, mode); return; }
+    const ranges = blockRanges();
+    if (ranges.length) try { store.updateDecoration((formats) => formatSelection(formats, ranges, { borderStyle: borderStyle.value, borderColor: borderColor.value }, mode)); } catch (error) { fail(error); }
+  };
+  const applyTableStyle = (style: TableStyle) => {
+    if (cellMode()) { sheetActions.current?.tableStyle(style); return; }
+    const ranges = blockRanges();
+    if (ranges.length) try { store.updateDecoration((formats) => formatTableSelection(formats, ranges, style)); } catch (error) { fail(error); }
+  };
   const defaultDecimals = (format: VariableFormat) => format.NumberFormat === 'percent' ? 1 : 2;
   const selectedSymbol = (): string => {
     const id = selectedNodeIds()[0];
@@ -1098,6 +1126,9 @@ function App() {
   }, []);
 
   const workspace = store.workspace.value;
+  const cellFormats = workspace.cellFormats ?? {};
+  const placements = new Map<string, { col: number; row: number }>();
+  for (const column of sheetColumns(workspace)) if (column.sub === 0) placements.set(column.nodeId, { col: column.gridCol, row: column.gridRow });
   const editorText = store.text.value.endsWith('\n') ? store.text.value : `${store.text.value}\n`;
   const outputsByLine = new Map(store.lineOutputs.value.map((output) => [output.line, output]));
   const viewStyle = {
@@ -1166,10 +1197,11 @@ function App() {
     };
   };
 
-  const addEquation = () => {
+  const addEquation = async () => {
     const field = equationRef.current;
     if (!field) return;
-    const expression = field.getValue('ascii-math').trim();
+    const { convertLatexToAsciiMath } = await import('mathlive');
+    const expression = latexToExpression((field as unknown as { getValue(format: 'latex'): string }).getValue('latex'), (latex) => convertLatexToAsciiMath(latex));
     if (!expression) return;
     const next = appendCalculatorExpression(store.text.value, expression);
     if (store.replaceFromText(next)) {
@@ -1543,13 +1575,13 @@ function App() {
             <RibbonGroup label="Borders">
               <div class="rb-stack">
                 <div class="rb-row">
-                  <label class="rb-select" title="Border line style"><select value={borderStyle.value} style={{ width: 76 }} disabled={!cellMode()} onChange={(event) => { borderStyle.value = event.currentTarget.value as 'solid'; setStyle({ borderStyle: borderStyle.value }); }}>
+                  <label class="rb-select" title="Border line style"><select value={borderStyle.value} style={{ width: 76 }} disabled={!canDecorate()} onChange={(event) => { borderStyle.value = event.currentTarget.value as 'solid'; setStyle({ borderStyle: borderStyle.value }); }}>
                     <option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option><option value="double">Double</option>
                   </select></label>
                   <label class="rb rb-small rb-color" title="Border color"><b class="rb-glyph" style={{ borderBottom: `3px solid ${borderColor.value}` }}>▦</b><span>Color</span><input type="color" value={borderColor.value} disabled={!cellMode()} onInput={(event) => { borderColor.value = event.currentTarget.value; setStyle({ borderColor: borderColor.value }); }} /></label>
                 </div>
                 <div class="rb-row">
-                  <label class="rb-select" title="Apply borders to the selected cells"><select value="" style={{ width: 118 }} disabled={!cellMode()} onChange={(event) => { const v = event.currentTarget.value; if (v === 'all' || v === 'outer' || v === 'none') applyBorders(v); event.currentTarget.value = ''; }}>
+                  <label class="rb-select" title="Apply borders to the selected cells or variables"><select value="" style={{ width: 118 }} disabled={!canDecorate()} onChange={(event) => { const v = event.currentTarget.value; if (v === 'all' || v === 'outer' || v === 'none') applyBorders(v); event.currentTarget.value = ''; }}>
                     <option value="">Borders…</option><option value="all">All borders</option><option value="outer">Outside borders</option><option value="none">No borders</option>
                   </select></label>
                 </div>
@@ -1558,7 +1590,7 @@ function App() {
             <RibbonGroup label="Table styles">
               <div class="rb-row">
                 {(Object.keys(TABLE_STYLES) as TableStyle[]).map((style) => (
-                  <button key={style} class="table-style-button" disabled={!cellMode()} title={`Apply the ${TABLE_STYLES[style].label} table style to the selected cells`} aria-label={`${TABLE_STYLES[style].label} table style`} onMouseDown={(event) => event.preventDefault()} onClick={() => sheetActions.current?.tableStyle(style)}>
+                  <button key={style} class="table-style-button" disabled={!canDecorate()} title={`Apply the ${TABLE_STYLES[style].label} table style to the selected cells or variables`} aria-label={`${TABLE_STYLES[style].label} table style`} onMouseDown={(event) => event.preventDefault()} onClick={() => applyTableStyle(style)}>
                     <i style={{ background: TABLE_STYLES[style].header }} /><i style={{ background: TABLE_STYLES[style].band }} /><i style={{ background: '#fff' }} /><span>{TABLE_STYLES[style].label}</span>
                   </button>
                 ))}
@@ -1768,8 +1800,8 @@ function App() {
                 <div class="node-columns">
                   {visualNode.members.flatMap((member) => member.outputs.map((cell) => (
                   <section class="node-column output-column" key={`${member.id}-${cell.id}`} style={{ flex: `${member.size.width / member.outputs.length} 1 0` }}>
-                    <div class="column-heading">
-                      <span class="column-name"><EditableName value={cell.name} kind="variable" color={portColor(visualNode, { nodeId: member.id, cellId: cell.id }, 'output')} onSave={(name) => rename('variable', member.id, name)} /></span>
+                    <div class="column-heading" style={{ justifyContent: member.format?.HeaderAlignment === 'center' ? 'center' : member.format?.HeaderAlignment === 'right' ? 'flex-end' : undefined }}>
+                      <span class="column-name"><EditableName value={cell.name} kind="variable" color={portColor(visualNode, { nodeId: member.id, cellId: cell.id }, 'output')} onSave={(name) => rename('variable', member.id, name)} />{member.format?.Unit && <em class="unit-badge">{member.format.Unit}</em>}</span>
                       {grouped && <button class="node-action" title={`Ungroup ${member.title}`} aria-label={`Ungroup ${member.title}`} onClick={() => {
                         try { store.ungroupNode(member.id); operationError.value = ''; }
                         catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
@@ -1791,6 +1823,7 @@ function App() {
                           onResizeStart={(axis, event, grid) => startResize(member, cell, axis, event, grid)}
                           value={cell.value}
                           format={member.format}
+                          cellFormatAt={(row, column) => { const place = placements.get(member.id); return place ? cellFormats[cellKey(place.col + column, place.row + 1 + row)] : undefined; }}
                           collapsed={visualNode.collapsed}
                           onExpand={() => applyFormat({ Collapsed: null })}
                           onEdit={isLiteralCell(cell)
@@ -1826,12 +1859,7 @@ function App() {
           )}
         </section>
         <div class={`sheet-pane ${paneProps('sheet').hiddenClass}`} style={paneProps('sheet').style}>
-          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
-          <div class="sheet-graphs">
-            {(workspace.plots ?? []).map((plot) => (
-              <GraphView key={`sheet-${plot.id}`} store={store} plotId={plot.id} scale={1} onSelect={() => { selectedVar.value = null; }} onSettings={openGraph} />
-            ))}
-          </div>
+          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onGraphSettings={openGraph} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
         </div>
         {graphOpen.value && <div class={`graph-pane ${paneProps('graph').hiddenClass}`} style={paneProps('graph').style}><GraphPanel store={store} onClose={closeGraph} /></div>}
 
