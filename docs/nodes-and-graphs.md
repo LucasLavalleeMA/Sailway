@@ -4,7 +4,7 @@
 
 Every variable is a node with a name, an optional formula and its values. Wires show dependencies.
 
-- Drag empty space to pan and scroll to zoom. Edge-hold while dragging a node pans the view.
+- Drag empty space to select several nodes (hold Shift or Ctrl to add to the selection), then move, delete or format them together. Pan with the middle mouse button, Alt+drag or Space+drag, and scroll to zoom. Edge-hold while dragging a node pans the view.
 - Drag a node by its name to move it; drag the bottom-right corner to resize it. Data inside a node
   has its own resize handle that keeps or continues values like the sheet does.
 - Drag from an output notch to an input notch (either direction) to wire variables together. The

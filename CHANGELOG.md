@@ -5,6 +5,9 @@
 ### Added
 
 - Honey theme, and the Text and Node editors now follow the selected theme.
+- Drag on empty canvas to select several nodes (Shift or Ctrl adds). Move, delete or format them together. Pan with the middle mouse button, Alt+drag or Space+drag.
+- The Help function list and the Insert > Function menu now cover every documented Math.js function.
+- Scrollbars reserve their own gutter instead of overlaying content.
 - Numbers in the Node view use the variable's number format, and per-cell borders, fills and table styles show there too.
 - Borders and table styles in the Home ribbon now also work on selected nodes.
 - Graphs on the sheet snap to cells, scroll with the grid and are saved as `cell=` and `span=`.
@@ -15,6 +18,8 @@
 - Preferences and Help text was unreadable in the dark theme.
 - Honey theme: unreadable Symbol and Unit fields and table-style labels.
 - The node close and collapse buttons stay right-aligned.
+- Node values no longer overflow their cells, and the leftover strip below node values is gone.
+- The dark theme uses neutral greys that match the ribbon; the Home page no longer shows a Welcome heading or Back to Document button.
 - Saving is no longer blocked by text left in an entry field.
 
 ### Changed

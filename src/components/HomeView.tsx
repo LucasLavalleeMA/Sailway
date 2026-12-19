@@ -33,7 +33,6 @@ export function HomeView(props: HomeProps) {
   return (
     <section class="home-view" aria-labelledby="home-title" onClick={() => { if (menu.value) menu.value = null; }}>
       <aside class="home-rail">
-        {props.hasDocument && <button class="home-back" onClick={props.onBack}>← Back to Document</button>}
         <nav aria-label="Home navigation">
           <button aria-current={view.value === 'home' ? 'page' : undefined} onClick={() => { view.value = 'home'; }}><Icon name="home" size={16} /> Home</button>
           <button aria-current={view.value === 'new' ? 'page' : undefined} onClick={() => { view.value = 'new'; }}><Icon name="plus" size={16} /> New</button>
@@ -45,9 +44,8 @@ export function HomeView(props: HomeProps) {
       </aside>
       <div class="home-content">
         <header class="home-heading">
-          <p>WELCOME TO SAILWAY <span class="home-version-badge">v{__APP_VERSION__}</span></p>
-          <h1 id="home-title">{view.value === 'home' ? 'Make something new.' : 'New workspace'}</h1>
-          <span>Text, nodes and a spreadsheet over one calculation.</span>
+          {view.value === 'new' && <p>SAILWAY</p>}
+          <h1 id="home-title">{view.value === 'home' ? 'Sailway' : 'New workspace'}{view.value === 'home' && <span class="home-version-badge">v{__APP_VERSION__}</span>}</h1>
         </header>
         <div class="home-section-heading">
           <h2>{view.value === 'home' ? 'New' : 'Templates'}</h2>

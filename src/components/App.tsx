@@ -98,6 +98,10 @@ interface DragState {
   elementStart: Point;
   /** World-space offset accumulated while auto-panning at the canvas edge. */
   extra: Point;
+  /** Other selected nodes that move with the dragged one. */
+  others: Array<{ element: HTMLElement; start: Point }>;
+  /** More than one node is moving, so merging by snapping is off. */
+  multi: boolean;
 }
 
 interface PanState {
@@ -288,6 +292,14 @@ function shownValue(value: unknown, format?: VariableFormat): string {
   return typeof value === 'number' && format ? formatNumber(value, format) : cellValue(value);
 }
 
+/** Every single-argument function (the curated list plus the rest of Math.js) for the Function menu. */
+function oneArgumentFunctions(): string[] {
+  const names = new Set<string>();
+  for (const item of FUNCTION_REFERENCE) if (/^[a-z][A-Za-z0-9]*$/.test(item.name) && item.signature.endsWith('(x)')) names.add(item.name);
+  for (const item of mathFunctionHelp()) if (/^[a-z][A-Za-z0-9]*\(x\)$/.test(item.signature)) names.add(item.names[0]);
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
 function cellValue(value: unknown): string {
   if (value === undefined || value === null) return '';
   if (typeof value === 'string') return value;
@@ -470,6 +482,7 @@ function findSnap(workspace: Workspace, nodeId: string, position: Point, ignored
 }
 
 function findDragSnap(workspace: Workspace, drag: DragState, delta: Point): SnapResult | null {
+  if (drag.multi) return null;
   const movingIds = new Set(drag.members.map((member) => member.nodeId));
   for (const member of drag.members) {
     const position = { x: member.start.x + delta.x, y: member.start.y + delta.y };
@@ -529,6 +542,11 @@ function App() {
   const dragPane = useRef<PaneId | null>(null);
   const dropPane = useSignal<PaneId | null>(null);
   const panning = useSignal(false);
+  /** Nodes picked with the selection rectangle (or Shift/Ctrl+click): ids of their variables. */
+  const picked = useSignal<string[]>([]);
+  const marquee = useSignal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const marqueeState = useRef<{ x: number; y: number; add: boolean } | null>(null);
+  const spaceHeld = useRef(false);
   const prefs = useSignal<Preferences>(loadPreferences());
   const prefsOpen = useSignal(false);
   const fnQuery = useSignal('');
@@ -756,6 +774,7 @@ function App() {
 
   const selectedNodeIds = (): string[] => {
     const own = selectedVar.value;
+    if (own && picked.value.length > 1 && picked.value.includes(own) && isVisible('nodes')) return picked.value;
     const fromSheet = sheetActions.current?.selectedNodeIds() ?? [];
     if (own && (!isVisible('sheet') || !fromSheet.includes(own))) return [own];
     return fromSheet.length ? fromSheet : own ? [own] : [];
@@ -931,6 +950,7 @@ function App() {
       const id = selectedVar.value;
       if (!id) return;
       event.preventDefault();
+      if (picked.value.length > 1 && picked.value.includes(id)) { performDelete(picked.value, 'variables'); picked.value = []; return; }
       const members = visualNodes(store.workspace.value).find((item) => item.members.some((member) => member.id === id))?.members ?? [];
       if (members.length) requestDelete(members.map((member) => member.id));
     };
@@ -954,6 +974,15 @@ function App() {
     return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('copy', onCopy); document.removeEventListener('paste', onPaste); };
   }, []);
 
+  useEffect(() => {
+    const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.tagName === 'MATH-FIELD');
+    const down = (event: KeyboardEvent) => { if (event.code === 'Space' && !typing(event.target)) spaceHeld.current = true; };
+    const up = (event: KeyboardEvent) => { if (event.code === 'Space') spaceHeld.current = false; };
+    const blur = () => { spaceHeld.current = false; };
+    document.addEventListener('keydown', down); document.addEventListener('keyup', up); window.addEventListener('blur', blur);
+    return () => { document.removeEventListener('keydown', down); document.removeEventListener('keyup', up); window.removeEventListener('blur', blur); };
+  }, []);
+
   const connectPorts = (port: PortRef, direction: 'input' | 'output') => {
     const draft = wireDraft.value;
     if (!draft || draft.direction === direction) return;
@@ -975,6 +1004,7 @@ function App() {
       const delta = { x: (clientX - drag.pointerX) / scale + drag.extra.x, y: (clientY - drag.pointerY) / scale + drag.extra.y };
       drag.element.style.left = `${drag.elementStart.x + delta.x}px`;
       drag.element.style.top = `${drag.elementStart.y + delta.y}px`;
+      for (const other of drag.others) { other.element.style.left = `${other.start.x + delta.x}px`; other.element.style.top = `${other.start.y + delta.y}px`; }
       const workspace = store.workspace.value;
       const overrides = new Map(drag.members.map((member) => [member.nodeId, { x: member.start.x + delta.x, y: member.start.y + delta.y }]));
       updateWireGeometry(stageRef.current, workspace, visualNodes(workspace, overrides));
@@ -1013,6 +1043,11 @@ function App() {
         const cols = currentResize.axis === 'y' ? currentResize.cols : Math.max(1, Math.min(60, currentResize.cols + Math.round((event.clientX - currentResize.pointerX) / scale / currentResize.cellW)));
         const rows = currentResize.axis === 'x' ? currentResize.rows : Math.max(1, Math.min(500, currentResize.rows + Math.round((event.clientY - currentResize.pointerY) / scale / CELL_HEIGHT)));
         resizePreview.value = { nodeId: currentResize.nodeId, cellId: currentResize.cellId, rows, cols, cellW: currentResize.cellW };
+        return;
+      }
+      const box = marqueeState.current;
+      if (box) {
+        marquee.value = { x1: box.x, y1: box.y, x2: event.clientX, y2: event.clientY };
         return;
       }
       const currentPan = panState.current;
@@ -1079,6 +1114,7 @@ function App() {
           const currentVisual = currentNodes.find((item) => item.members.some((member) => member.id === currentDrag.nodeId));
           currentDrag.element.style.left = `${currentVisual?.position.x ?? currentDrag.elementStart.x}px`;
           currentDrag.element.style.top = `${currentVisual?.position.y ?? currentDrag.elementStart.y}px`;
+          for (const other of currentDrag.others) { other.element.style.left = `${other.start.x}px`; other.element.style.top = `${other.start.y}px`; }
           updateWireGeometry(stageRef.current, workspace, currentNodes);
         }
         dragState.current = null;
@@ -1096,10 +1132,32 @@ function App() {
           } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
         }
       }
+      const endedBox = marqueeState.current;
+      if (endedBox) {
+        marqueeState.current = null;
+        marquee.value = null;
+        const left = Math.min(endedBox.x, event.clientX), right = Math.max(endedBox.x, event.clientX);
+        const top = Math.min(endedBox.y, event.clientY), bottom = Math.max(endedBox.y, event.clientY);
+        if (right - left < 4 && bottom - top < 4) {
+          // A click on the empty canvas (no drag) clears the selection.
+          if (!endedBox.add) { selectedVar.value = null; picked.value = []; }
+          store.selectPlot(null);
+        } else {
+          const hit = new Set<string>();
+          stageRef.current?.querySelectorAll<HTMLElement>('.node-card').forEach((card) => {
+            const rect = card.getBoundingClientRect();
+            if (rect.right >= left && rect.left <= right && rect.bottom >= top && rect.top <= bottom && card.dataset.nodeId) hit.add(card.dataset.nodeId);
+          });
+          const ids: string[] = [];
+          for (const item of visualNodes(store.workspace.value)) if (item.members.some((member) => hit.has(member.id))) ids.push(...item.members.map((member) => member.id));
+          const next = endedBox.add ? [...new Set([...picked.value, ...ids])] : ids;
+          picked.value = next;
+          selectedVar.value = next[0] ?? null;
+          store.selectPlot(null);
+        }
+      }
       const endedPan = panState.current;
       if (endedPan) {
-        // A click on the empty canvas (no drag) clears the selection.
-        if (Math.hypot(event.clientX - endedPan.pointerX, event.clientY - endedPan.pointerY) < 4) { selectedVar.value = null; store.selectPlot(null); }
         panning.value = false;
       }
       edge = null;
@@ -1140,7 +1198,10 @@ function App() {
   const startDrag = (node: GraphNode, element: HTMLElement, event: PointerEvent) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button:not(.editable-name)')) return;
     event.preventDefault();
-    const memberIds = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
+    const ownIds = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
+    const together = picked.value.length > 1 && ownIds.some((id) => picked.value.includes(id));
+    const memberIds = together ? [...new Set([...ownIds, ...picked.value.flatMap((id) => workspace.groups.find((group) => group.nodeIds.includes(id))?.nodeIds ?? [id])])] : ownIds;
+    const others = together ? [...(stageRef.current?.querySelectorAll<HTMLElement>('.node-card') ?? [])].filter((card) => card !== element && card.dataset.nodeId && memberIds.includes(card.dataset.nodeId)).map((card) => ({ element: card, start: { x: Number.parseFloat(card.style.left), y: Number.parseFloat(card.style.top) } })) : [];
     const members = memberIds.flatMap((nodeId) => {
       const member = workspace.nodes.find((item) => item.id === nodeId);
       return member ? [{ nodeId, start: { ...member.position } }] : [];
@@ -1153,12 +1214,23 @@ function App() {
       members,
       element,
       extra: { x: 0, y: 0 },
+      others,
+      multi: together,
       elementStart: { x: Number.parseFloat(element.style.left), y: Number.parseFloat(element.style.top) },
     };
   };
 
+  /** Drag on empty canvas selects nodes; the middle button, Alt or Space with a drag pans instead. */
   const startPan = (event: PointerEvent) => {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('.node-card, button, textarea, .toolbar, .canvas-toolbar, .sail-graph-view, .sail-graph-panel')) return;
+    if ((event.target as HTMLElement).closest('.node-card, button, textarea, .toolbar, .canvas-toolbar, .sail-graph-view, .sail-graph-panel')) return;
+    const pan = event.button === 1 || (event.button === 0 && (spaceHeld.current || event.altKey));
+    if (event.button === 0 && !pan) {
+      marqueeState.current = { x: event.clientX, y: event.clientY, add: event.shiftKey || event.ctrlKey || event.metaKey };
+      marquee.value = { x1: event.clientX, y1: event.clientY, x2: event.clientX, y2: event.clientY };
+      return;
+    }
+    if (!pan) return;
+    event.preventDefault();
     panState.current = {
       pointerX: event.clientX,
       pointerY: event.clientY,
@@ -1644,7 +1716,7 @@ function App() {
               <RibbonButton icon="csvin" label="CSV" onClick={() => csvInputRef.current?.click()} />
             </RibbonGroup>
             <RibbonGroup label="Functions">
-              <FunctionMenu functions={FUNCTION_REFERENCE.filter((item) => /^[a-z]+$/.test(item.name) && item.signature.endsWith('(x)')).map((item) => item.name)} onPick={applyFunction} />
+              <FunctionMenu functions={oneArgumentFunctions()} onPick={applyFunction} />
             </RibbonGroup>
             <RibbonGroup label="Charts">
               <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
@@ -1689,7 +1761,7 @@ function App() {
         style={{ '--output-width': `${outputWidth.value}px` }}
       >
         <section
-          class={`canvas-stage ${paneProps('nodes').hiddenClass} ${panning.value ? 'panning' : ''}`}
+          class={`canvas-stage ${paneProps('nodes').hiddenClass} ${panning.value ? 'panning' : ''} ${marquee.value ? 'marqueeing' : ''}`}
           style={paneProps('nodes').style}
           ref={stageRef}
           onPointerDown={startPan}
@@ -1697,6 +1769,10 @@ function App() {
           aria-label="Node graph canvas"
         >
           <div class="canvas-grid" />
+          {marquee.value && stageRef.current && (() => {
+            const rect = stageRef.current!.getBoundingClientRect(), box = marquee.value!;
+            return <div class="selection-box" style={{ left: Math.min(box.x1, box.x2) - rect.left, top: Math.min(box.y1, box.y2) - rect.top, width: Math.abs(box.x2 - box.x1), height: Math.abs(box.y2 - box.y1) }} />;
+          })()}
           <div class="scene" style={viewStyle}>
             <svg class="wire-layer" width="4200" height="3200" aria-hidden="true">
               {workspace.wires.map((wire, wireIndex) => (
@@ -1783,12 +1859,24 @@ function App() {
               };
               return (
               <article
-                class={`node-card ${grouped ? 'node-grouped' : ''} ${visualNode.members.some((member) => member.id === selectedVar.value || member.canonicalId === selectedVar.value) ? 'node-selected' : ''}`}
+                class={`node-card ${grouped ? 'node-grouped' : ''} ${visualNode.members.some((member) => member.id === selectedVar.value || member.canonicalId === selectedVar.value || picked.value.includes(member.id)) ? 'node-selected' : ''}`}
                 key={visualNode.id}
                 data-node-id={node.id}
                 style={{ left: visualNode.position.x, top: visualNode.position.y, width: visualNode.width, minHeight: visualNode.height }}
               >
-                <header class="node-header" onPointerDown={(event) => { selectedVar.value = node.canonicalId ?? node.id; startDrag(node, event.currentTarget.parentElement as HTMLElement, event); }}>
+                <header class="node-header" onPointerDown={(event) => {
+                  const ids = visualNode.members.map((member) => member.id);
+                  if ((event.shiftKey || event.ctrlKey || event.metaKey) && event.button === 0) {
+                    const current = picked.value.length ? picked.value : selectedVar.value ? visual.find((item) => item.members.some((member) => member.id === selectedVar.value || member.canonicalId === selectedVar.value))?.members.map((member) => member.id) ?? [] : [];
+                    const has = ids.every((id) => current.includes(id));
+                    picked.value = has ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])];
+                    selectedVar.value = picked.value[0] ?? null;
+                    return;
+                  }
+                  if (!ids.some((id) => picked.value.includes(id))) picked.value = [];
+                  selectedVar.value = node.canonicalId ?? node.id;
+                  startDrag(node, event.currentTarget.parentElement as HTMLElement, event);
+                }}>
                   <span class="node-drag-grip" aria-hidden="true">⠿</span>
                   <span class="node-title"><EditableName dragThrough value={label} kind="node" onSave={(name) => rename('node', node.id, name)} /></span>
                   <span class="node-type">{grouped ? `${visualNode.members.length} variables` : node.id}</span>
@@ -1984,19 +2072,20 @@ ColumnWidth(3, 140)`}</code></pre>
               <table class="function-table"><tbody>
                 {(() => {
                   const q = fnQuery.value.trim().toLowerCase();
+                  const listed = new Set([...FUNCTION_HELP.flatMap((item) => item.names), ...FUNCTION_REFERENCE.map((item) => item.name)].map((name) => name.toLowerCase()));
                   const rows = [
                     ...FUNCTION_HELP.map((item) => ({ key: `s-${item.names[0]}`, names: item.names.join(' '), signature: item.signature, text: item.description })),
                     ...FUNCTION_REFERENCE.map((item) => ({ key: `r-${item.name}`, names: item.name, signature: item.signature, text: item.summary })),
-                    ...(q ? mathFunctionHelp().map((item) => ({ key: `m-${item.names[0]}`, names: item.names.join(' '), signature: item.signature, text: item.description })) : []),
+                    ...(mathFunctionHelp().filter((item) => !listed.has(item.names[0].toLowerCase())).map((item) => ({ key: `m-${item.names[0]}`, names: item.names.join(' '), signature: item.signature, text: item.description }))),
                   ].filter((row) => !q || `${row.names} ${row.signature} ${row.text}`.toLowerCase().includes(q));
-                  return rows.length ? rows.slice(0, 200).map((row) => <tr key={row.key}><td><code>{row.signature}</code></td><td>{row.text}</td></tr>) : <tr><td colSpan={2}>No function matches "{fnQuery.value}".</td></tr>;
+                  return rows.length ? rows.map((row) => <tr key={row.key}><td><code>{row.signature}</code></td><td>{row.text}</td></tr>) : <tr><td colSpan={2}>No function matches "{fnQuery.value}".</td></tr>;
                 })()}
               </tbody></table>
               <h3>Canvas controls</h3>
               <ul>
                 <li>Use New, Open (Ctrl/Cmd+O), and Save (Ctrl/Cmd+S) for local workspaces. Unsaved changes prompt before replacing or closing a workspace.</li>
                 <li>Undo and Redo also work with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Ctrl/Cmd+C copies selected text.</li>
-                <li>Drag empty space to pan; use the wheel or bottom controls to zoom.</li>
+                <li>Drag empty space to select several nodes (Shift or Ctrl adds). Pan with the middle mouse button, Alt+drag or Space+drag; use the wheel or bottom controls to zoom.</li>
                 <li>Drag a node header to move it, or use its lower-right corner to resize it. Drop nodes together to combine their variables; use ↗ above a variable to separate it.</li>
                 <li>Drag between an input and output notch in either direction. Reconnecting an input replaces that symbol in its formula; the new source must be defined first.</li>
                 <li>Colored notches identify input and output positions. Internal dependencies remain connected without visible wires.</li>

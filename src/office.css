@@ -237,7 +237,7 @@
 .node-card::before, .node-card::after { content: ''; position: absolute; top: 46px; bottom: 0; width: 12px; background: #f3f1f0; pointer-events: none; z-index: 0; }
 .node-card::before { left: 0; border-right: 1px solid #e1dfdd; border-bottom-left-radius: 4px; }
 .node-card::after { right: 0; border-left: 1px solid #e1dfdd; border-bottom-right-radius: 4px; }
-.node-card .node-columns { margin: 0 12px; position: relative; z-index: 1; }
+.node-card .node-columns { margin: 0 12px; padding: 0; position: relative; z-index: 1; }
 .node-ports { top: 53px; gap: 3px; }
 .input-ports { left: 2px; }
 .output-ports { right: 2px; }
@@ -413,9 +413,9 @@ td.cell-active .sheet-resize, td.sheet-data:hover .sheet-resize { display: block
 
 .home-version { margin-top: auto; font-size: 12px; color: #777; padding: 0 4px; }
 .home-version + .home-startup { margin-top: 0; }
-.home-version-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: #d3e5f6; color: #0b5cad; font-size: 11px; letter-spacing: 0; font-weight: 600; }
+.home-version-badge { display: inline-block; margin-left: 12px; vertical-align: middle; padding: 1px 7px; border-radius: 999px; background: #d3e5f6; color: #0b5cad; font-size: 11px; letter-spacing: 0; font-weight: 600; }
 .theme-dark .home-version { color: #a7a2a1; }
-.theme-dark .home-version-badge { background: #2d4a68; color: #cfe0f2; }
+.theme-dark .home-version-badge { background: var(--t-surface2); color: var(--t-text); }
 
 /* Accessibility: keyboard focus, hit targets, legible hints, reduced motion (look and feel unchanged) */
 :focus-visible { outline: 2px solid #4aa3ff; outline-offset: 1px; }
@@ -442,11 +442,11 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 
 /* Themes: dark and honey. Palettes are custom properties; the rules below recolor every pane from them. */
 .theme-dark {
-  --t-bg: #1f1f22; --t-surface: #2a2a2e; --t-surface2: #38383d; --t-line: #3a3a40; --t-text: #ece6e5; --t-muted: #a7a2a1;
-  --t-field: #1a1a1d; --t-sel: #2f4358; --t-name: #2f3a46; --t-namesel: #3b4f66; --t-err-bg: #4a2a28; --t-err: #ffb3aa;
-  --t-link: #6cb8ff; --t-accent: #0073d4; --t-on-accent: #fff; --t-chip: #35506d; --t-chip-text: #cfe0f2; --t-colhead: #4d4d4d;
-  --t-dots: #46464c; --t-cell: #242427; --t-ghost: #26486e; --t-bad: #5a2d2a; --t-card-shadow: 0 3px 12px #0006; --t-scheme: dark;
-  --ink: #ece6e5; --ink-soft: #a7a2a1; color-scheme: dark;
+  --t-bg: #1f1f1f; --t-surface: #2b2b2b; --t-surface2: #383838; --t-line: #404040; --t-text: #e8e8e8; --t-muted: #a0a0a0;
+  --t-field: #191919; --t-sel: #2f4358; --t-name: #343434; --t-namesel: #46505b; --t-err-bg: #4a2a28; --t-err: #ffb3aa;
+  --t-link: #6cb8ff; --t-accent: #0073d4; --t-on-accent: #fff; --t-chip: #404040; --t-chip-text: #e0e0e0; --t-colhead: #4d4d4d;
+  --t-dots: #454545; --t-cell: #242424; --t-ghost: #26486e; --t-bad: #5a2d2a; --t-card-shadow: 0 3px 12px #0006; --t-scheme: dark;
+  --ink: #e8e8e8; --ink-soft: #a0a0a0; color-scheme: dark;
 }
 .theme-honey {
   --t-bg: #fdf6ea; --t-surface: #f5e3c8; --t-surface2: #f0d9b5; --t-line: #e0c9a4; --t-text: #3a3330; --t-muted: #6e5c49;
@@ -577,3 +577,33 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 .sheet-graph-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 3; }
 .sheet-graph { z-index: 3; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
 .sheet-graph-moving { outline: 2px dashed #0073d4; outline-offset: -2px; opacity: .9; }
+
+/* Node canvas: drag on empty space to select; middle button, Alt or Space pans. */
+.canvas-stage { cursor: default; }
+.canvas-stage.panning { cursor: grabbing; }
+.canvas-stage.marqueeing { user-select: none; }
+.selection-box { position: absolute; z-index: 30; pointer-events: none; border: 1px solid #0073d4; background: rgba(0, 115, 212, .14); }
+.rb-menu-list { max-height: 60vh; overflow-y: auto; }
+.rb-menu-list button:hover { background: #404040; }
+
+/* Values never spill out of their cells. */
+.value-grid-row span, .value-grid-row input { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-formula { text-overflow: ellipsis; }
+
+/* Scrollbars take their own space (a gutter) instead of overlaying content. */
+:root, .app-shell { --sb-thumb: #c1c1c1; --sb-thumb-hover: #a3a3a3; --sb-track: #f0f0f0; }
+.theme-dark { --sb-thumb: #5a5a5a; --sb-thumb-hover: #777; --sb-track: #252525; }
+.theme-honey { --sb-thumb: #d4b98a; --sb-thumb-hover: #c0a066; --sb-track: #f5e3c8; }
+*::-webkit-scrollbar { width: 14px; height: 14px; }
+*::-webkit-scrollbar-track { background: var(--sb-track); }
+*::-webkit-scrollbar-thumb { background: var(--sb-thumb); border: 3px solid var(--sb-track); border-radius: 8px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover); }
+*::-webkit-scrollbar-corner { background: var(--sb-track); }
+.home-content, .home-scroll, .info-body, .help-content, .sheet-wrap, .sail-graph-fields, .rb-menu-list { scrollbar-gutter: stable; }
+
+/* No leftover strip of the card color under the values: the columns fill the card. */
+.node-card { display: flex; flex-direction: column; }
+.node-card > .node-header { flex: none; }
+.node-card .node-columns { flex: 1 1 auto; }
+.node-card .node-column { background: var(--t-cell, #fff); display: flex; flex-direction: column; }
+:is(.theme-dark, .theme-honey) .node-card .node-column { background: var(--t-cell); }

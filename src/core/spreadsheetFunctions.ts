@@ -136,15 +136,14 @@ export function functionSuggestions(text: string, caret: number): { start: numbe
 const ENGINE = math.create(math.all);
 let mathHelpCache: FunctionHelp[] | undefined;
 
-/** Reference for every Math.js function that is not shadowed by a spreadsheet alias (built on first use). */
+/** Reference for every documented Math.js function (built on first use). */
 export function mathFunctionHelp(): FunctionHelp[] {
   if (mathHelpCache) return mathHelpCache;
   const scope = (ENGINE as unknown as { expression: { mathWithTransform: Record<string, unknown> } }).expression.mathWithTransform;
-  const taken = new Set(Object.keys(SPREADSHEET_SCOPE).map((name) => name.toLowerCase()));
   const skip = new Set(['addScalar', 'divideScalar', 'equalScalar', 'multiplyScalar', 'subtractScalar', 'apply', 'replacer', 'reviver']);
   const entries: FunctionHelp[] = [];
   for (const [name, value] of Object.entries(scope)) {
-    if (typeof value !== 'function' || taken.has(name.toLowerCase()) || skip.has(name) || name.startsWith('_')) continue;
+    if (typeof value !== 'function' || skip.has(name) || name.startsWith('_')) continue;
     try {
       const doc = ((ENGINE.help as unknown as (n: string) => unknown)(name) as unknown as { toJSON(): { description?: string | string[]; syntax?: string[] } }).toJSON();
       const description = Array.isArray(doc.description) ? doc.description.join(' ') : doc.description ?? '';
