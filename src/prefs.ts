@@ -5,7 +5,7 @@ export interface Preferences {
   /** Open the app on the Home page. */
   startOnHome: boolean;
   /** Worksheet colors: follow the system, or force light or dark. */
-  theme: 'system' | 'light' | 'dark';
+  theme: 'system' | 'light' | 'dark' | 'honey';
 }
 
 const KEY = 'sailway:preferences';
@@ -17,7 +17,7 @@ export function loadPreferences(): Preferences {
     return {
       deleteGroupBehavior: raw.deleteGroupBehavior === 'node' || raw.deleteGroupBehavior === 'variables' ? raw.deleteGroupBehavior : 'ask',
       startOnHome: raw.startOnHome !== false,
-      theme: raw.theme === 'light' || raw.theme === 'dark' ? raw.theme : 'system',
+      theme: raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'honey' ? raw.theme : 'system',
     };
   } catch { return { ...DEFAULT_PREFERENCES }; }
 }

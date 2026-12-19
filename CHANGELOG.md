@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Honey theme, and the Text and Node editors now follow the selected theme.
+
+### Fixed
+
+- Preferences and Help text was unreadable in the dark theme.
+- Saving is no longer blocked by text left in an entry field.
+
 ### Changed
 
 - Visible keyboard focus rings, larger hit areas, higher-contrast hints and line numbers, 11px minimum text, and reduced-motion support.

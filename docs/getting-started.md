@@ -50,7 +50,7 @@ open directly into the Text pane. The version appears on the Home page.
 
 ## Preferences
 
-Open Preferences (the gear in the title bar) for the theme (system, light or dark), whether Home opens
+Open Preferences (the gear in the title bar) for the theme (system, light, dark or honey, a warm tan palette; the theme applies to the ribbon, Home, Text, Nodes and Sheet panes), whether Home opens
 at startup, and what deleting a node with several variables does (ask, remove the node only, or remove
 its variables too). The angle mode is a project setting kept in the file itself; see
 [the language reference](language.md#angle-mode).

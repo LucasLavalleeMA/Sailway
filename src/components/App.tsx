@@ -530,7 +530,7 @@ function App() {
     query.addEventListener('change', listener);
     return () => query.removeEventListener('change', listener);
   }, []);
-  const darkTheme = { get value() { return prefs.value.theme === 'dark' || (prefs.value.theme === 'system' && systemDark.value); } };
+  const themeClass = { get value() { const t = prefs.value.theme; return t === 'honey' ? 'theme-honey' : t === 'dark' || (t === 'system' && systemDark.value) ? 'theme-dark' : ''; } };
   const recents = useSignal<RecentFile[]>(readRecentFiles());
   const pending = useSignal<{ run: () => void | Promise<void> } | null>(null);
   const missing = useSignal<RecentFile | null>(null);
@@ -1460,7 +1460,7 @@ function App() {
   }, []);
 
   return (
-    <div class={`app-shell ${darkTheme.value ? 'theme-dark' : ''}`}>
+    <div class={`app-shell ${themeClass.value}`}>
       <header class="titlebar">
         <div class="brand-lockup">
           <img class="brand-mark" src={`${import.meta.env.BASE_URL}icon.png`} alt="" />
@@ -1632,7 +1632,7 @@ function App() {
             </RibbonGroup>
             <RibbonGroup label="Theme">
               <label class="rb-select" title="Worksheet colors"><select value={prefs.value.theme} style={{ width: 120 }} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
-                <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option>
+                <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option><option value="honey">Honey</option>
               </select></label>
             </RibbonGroup>
             <RibbonGroup label="Graphs">
@@ -1881,7 +1881,7 @@ function App() {
               <h3>Startup</h3>
               <label class="check-row"><input type="checkbox" checked={prefs.value.startOnHome} onChange={(event) => setPreferences({ ...prefs.value, startOnHome: event.currentTarget.checked })} /> Open on the Home page</label>
               <h3>Appearance</h3>
-              {([['system', 'Match system'], ['light', 'Light worksheet'], ['dark', 'Dark worksheet']] as const).map(([value, text]) => (
+              {([['system', 'Match system'], ['light', 'Light worksheet'], ['dark', 'Dark worksheet'], ['honey', 'Honey']] as const).map(([value, text]) => (
                 <label class="check-row" key={value}><input type="radio" name="theme" checked={prefs.value.theme === value} onChange={() => setPreferences({ ...prefs.value, theme: value })} /> {text}</label>
               ))}
               <h3>Deleting a node with several variables</h3>

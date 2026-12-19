@@ -410,32 +410,6 @@ td.cell-active .sheet-resize, td.sheet-data:hover .sheet-resize { display: block
 .document-dialog button { padding: 6px 14px; border: 1px solid #c4c4c4; border-radius: 4px; background: #f6f6f6; cursor: pointer; font: inherit; }
 .document-dialog button.primary { background: #0073d4; border-color: #0073d4; color: #fff; }
 
-/* Dark worksheet theme */
-.theme-dark .sheet-wrap, .theme-dark .sheet-cell, .theme-dark .sheet-cell:not(.sheet-data):not(.sheet-name) { background: #242427; color: #ece6e5; }
-.theme-dark { --sheet-line: #3a3a40; }
-.theme-dark td.sheet-name { background: #2f3a46; color: #f3efee; }
-.theme-dark td.sheet-name.cell-selected { background: #3b4f66 !important; }
-.theme-dark .sheet-cell.cell-selected:not(.sheet-name) { background: #2f4358 !important; }
-.theme-dark .sheet td.cell-error { background: #4a2a28; color: #ffb3aa; }
-.theme-dark .cell-editor { background: #1a1a1d; color: #ece6e5; }
-.theme-dark .sheet-cell.move-ghost { background: #26486e !important; }
-.theme-dark .sheet-cell.move-bad { background: #5a2d2a !important; }
-.theme-dark .unit-badge { background: #35506d; color: #cfe0f2; }
-.theme-dark .home-pane, .theme-dark .home-view, .theme-dark .home-content, .theme-dark .info-pane, .theme-dark .info-body { background: #1f1f22 !important; color: #ece6e5; }
-.theme-dark .home-rail { background: #2a2a2e; border-color: #3a3a40; }
-.theme-dark .home-rail nav button, .theme-dark .home-heading h1, .theme-dark .recent-document, .theme-dark .template-card, .theme-dark .recent-menu button { color: #ece6e5; }
-.theme-dark .home-rail nav button:hover { background: #38383d; }
-.theme-dark .home-rail nav button[aria-current="page"] { background: #2d4a68; }
-.theme-dark .template-card, .theme-dark .recent-current, .theme-dark .home-back, .theme-dark .recent-menu { background: #2a2a2e; border-color: #3a3a40; }
-.theme-dark .template-image { background: #2f3946; }
-.theme-dark .recent-row:hover { background: #2f3946; }
-.theme-dark .home-tabs { border-color: #3a3a40; }
-.theme-dark .home-tabs button[aria-selected="true"] { color: #fff; }
-.theme-dark .home-heading span, .theme-dark .home-startup, .theme-dark .recent-date, .theme-dark .template-card small, .theme-dark .recent-document small { color: #a7a2a1; }
-.theme-dark .function-search { background: #1a1a1d; color: #ece6e5; }
-.theme-dark .help-content code, .theme-dark .help-content pre { background: #2a2a2e; color: #ece6e5; }
-.theme-dark .function-table td { border-color: #3a3a40; }
-.theme-dark .help-header { background: #2a2a2e; color: #ece6e5; }
 
 .home-version { margin-top: auto; font-size: 12px; color: #777; padding: 0 4px; }
 .home-version + .home-startup { margin-top: 0; }
@@ -465,3 +439,132 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 }
 .line-numbers, .line-numbers span { color: #707070; font-size: 11px; }
 .node-type { font-size: 11px; }
+
+/* Themes: dark and honey. Palettes are custom properties; the rules below recolor every pane from them. */
+.theme-dark {
+  --t-bg: #1f1f22; --t-surface: #2a2a2e; --t-surface2: #38383d; --t-line: #3a3a40; --t-text: #ece6e5; --t-muted: #a7a2a1;
+  --t-field: #1a1a1d; --t-sel: #2f4358; --t-name: #2f3a46; --t-namesel: #3b4f66; --t-err-bg: #4a2a28; --t-err: #ffb3aa;
+  --t-link: #6cb8ff; --t-accent: #0073d4; --t-on-accent: #fff; --t-chip: #35506d; --t-chip-text: #cfe0f2; --t-colhead: #4d4d4d;
+  --t-dots: #46464c; --t-cell: #242427; --t-ghost: #26486e; --t-bad: #5a2d2a; --t-card-shadow: 0 3px 12px #0006; --t-scheme: dark;
+  --ink: #ece6e5; --ink-soft: #a7a2a1; color-scheme: dark;
+}
+.theme-honey {
+  --t-bg: #fdf6ea; --t-surface: #f5e3c8; --t-surface2: #f0d9b5; --t-line: #e0c9a4; --t-text: #3a3330; --t-muted: #6e5c49;
+  --t-field: #fffaf1; --t-sel: #f6e6c6; --t-name: #f5e3c8; --t-namesel: #ecd09b; --t-err-bg: #fbe3dc; --t-err: #a5362b;
+  --t-link: #8a5412; --t-accent: #9a5f14; --t-on-accent: #fff; --t-chip: #ecd09b; --t-chip-text: #5b3a0c; --t-colhead: #8a5a1c;
+  --t-dots: #d8cdbd; --t-cell: #fffdf8; --t-ghost: #f3d8a6; --t-bad: #f5c9bf; --t-card-shadow: 0 3px 12px #6b4a1a22; --t-scheme: light;
+  --ink: #3a3330; --ink-soft: #6e5c49; color-scheme: light;
+  --accent: #9a5f14; --accent-dark: #7a4a0e; --accent-soft: #f0d9b5;
+  --chrome: #f0d9b5; --chrome-deep: #e6cb9c; --chrome-line: #d4b98a; --chrome-text: #3a3330; --chrome-muted: #6b5a47; --chrome-hover: #e5c993;
+  --head-bg: #ecd3a6; --sheet-line: #e6d3b0;
+}
+
+/* Sheet */
+:is(.theme-dark, .theme-honey) .sheet-pane, :is(.theme-dark, .theme-honey) .sheet-wrap, :is(.theme-dark, .theme-honey) .sheet-cell, :is(.theme-dark, .theme-honey) .sheet-cell:not(.sheet-data):not(.sheet-name) { background: var(--t-cell); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) { --sheet-line: var(--t-line); }
+:is(.theme-dark, .theme-honey) td.sheet-name { background: var(--t-name); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) td.sheet-name.cell-selected, :is(.theme-dark, .theme-honey) .sheet-name.cell-selected { background: var(--t-namesel) !important; }
+:is(.theme-dark, .theme-honey) .sheet-cell.cell-selected:not(.sheet-name) { background: var(--t-sel) !important; }
+:is(.theme-dark, .theme-honey) .sheet td.cell-error { background: var(--t-err-bg); color: var(--t-err); }
+:is(.theme-dark, .theme-honey) .cell-editor { background: var(--t-field); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .sheet-cell.move-ghost, :is(.theme-dark, .theme-honey) .sheet-cell.resize-new { background: var(--t-ghost) !important; }
+:is(.theme-dark, .theme-honey) .sheet-cell.move-bad, :is(.theme-dark, .theme-honey) .sheet-cell.resize-bad { background: var(--t-bad) !important; }
+:is(.theme-dark, .theme-honey) .unit-badge { background: var(--t-chip); color: var(--t-chip-text); }
+:is(.theme-dark, .theme-honey) .sheet-letters th, :is(.theme-dark, .theme-honey) .sheet-rowhead { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .sheet-letters th.head-active, :is(.theme-dark, .theme-honey) .sheet-rowhead.head-active { background: var(--t-namesel) !important; color: var(--t-text) !important; }
+:is(.theme-dark, .theme-honey) .sheet-names th.sheet-rowhead { color: var(--t-muted); }
+.theme-honey .sheet-letters th, .theme-honey .sheet-rowhead, .theme-honey .sheet-names th.sheet-rowhead { border-color: var(--t-line) !important; }
+
+/* Home, Help and Preferences */
+:is(.theme-dark, .theme-honey) .home-pane, :is(.theme-dark, .theme-honey) .home-view, :is(.theme-dark, .theme-honey) .home-content, :is(.theme-dark, .theme-honey) .info-pane, :is(.theme-dark, .theme-honey) .info-body, :is(.theme-dark, .theme-honey) .workspace-shell.panes > .info-pane { background: var(--t-bg) !important; color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .help-header { background: var(--t-surface); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .info-body h1, :is(.theme-dark, .theme-honey) .info-body h2, :is(.theme-dark, .theme-honey) .info-body h3, :is(.theme-dark, .theme-honey) .info-body p, :is(.theme-dark, .theme-honey) .info-body li, :is(.theme-dark, .theme-honey) .info-body label, :is(.theme-dark, .theme-honey) .info-body td, :is(.theme-dark, .theme-honey) .info-body th, :is(.theme-dark, .theme-honey) .help-content, :is(.theme-dark, .theme-honey) .help-content h3, :is(.theme-dark, .theme-honey) .help-header h2, :is(.theme-dark, .theme-honey) .check-row { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .info-body .panel-kicker, :is(.theme-dark, .theme-honey) .about-box, :is(.theme-dark, .theme-honey) .help-footer, :is(.theme-dark, .theme-honey) .info-body small { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .help-content code, :is(.theme-dark, .theme-honey) .help-content pre { background: var(--t-surface); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .function-search { background: var(--t-field); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .function-table td, :is(.theme-dark, .theme-honey) .info-body hr, :is(.theme-dark, .theme-honey) .help-footer { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .info-body a, :is(.theme-dark, .theme-honey) .syntax-link { color: var(--t-link); }
+:is(.theme-dark, .theme-honey) .home-rail { background: var(--t-surface); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .home-rail nav button, :is(.theme-dark, .theme-honey) .home-heading h1, :is(.theme-dark, .theme-honey) .recent-document, :is(.theme-dark, .theme-honey) .template-card, :is(.theme-dark, .theme-honey) .recent-menu button { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .home-rail nav button:hover { background: var(--t-surface2); }
+:is(.theme-dark, .theme-honey) .home-rail nav button[aria-current="page"] { background: var(--t-surface2); }
+:is(.theme-dark, .theme-honey) .template-card, :is(.theme-dark, .theme-honey) .recent-current, :is(.theme-dark, .theme-honey) .home-back, :is(.theme-dark, .theme-honey) .recent-menu { background: var(--t-bg); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .template-card { background: var(--t-surface); }
+:is(.theme-dark, .theme-honey) .template-card:hover { border-color: var(--t-accent); }
+:is(.theme-dark, .theme-honey) .template-image { background: var(--t-surface2); }
+:is(.theme-dark, .theme-honey) .recent-row:hover { background: var(--t-surface); }
+:is(.theme-dark, .theme-honey) .home-tabs { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .home-tabs button { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .home-tabs button[aria-selected="true"] { color: var(--t-text); border-bottom-color: var(--t-accent); }
+:is(.theme-dark, .theme-honey) .home-heading span, :is(.theme-dark, .theme-honey) .home-startup, :is(.theme-dark, .theme-honey) .recent-date, :is(.theme-dark, .theme-honey) .template-card small, :is(.theme-dark, .theme-honey) .recent-document small, :is(.theme-dark, .theme-honey) .home-version { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .home-heading p, :is(.theme-dark, .theme-honey) .home-link, :is(.theme-dark, .theme-honey) .home-back { color: var(--t-link); }
+:is(.theme-dark, .theme-honey) .home-version-badge { background: var(--t-chip); color: var(--t-chip-text); }
+:is(.theme-dark, .theme-honey) .recent-actions button:hover { background: var(--t-surface2); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .document-dialog { background: var(--t-bg); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .document-dialog p { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .document-dialog button { background: var(--t-surface); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .document-dialog button.primary { background: var(--t-accent); border-color: var(--t-accent); color: var(--t-on-accent); }
+
+/* Text editor */
+:is(.theme-dark, .theme-honey) .text-panel, :is(.theme-dark, .theme-honey) .editor-wrap, :is(.theme-dark, .theme-honey) .workspace-editor, :is(.theme-dark, .theme-honey) .workspace-editor:focus { background: var(--t-bg); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .text-panel { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .panel-top, :is(.theme-dark, .theme-honey) .editor-toolbar, :is(.theme-dark, .theme-honey) .panel-footer, :is(.theme-dark, .theme-honey) .syntax-link { background: var(--t-surface); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .panel-top h2, :is(.theme-dark, .theme-honey) .equation-entry label { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .panel-kicker, :is(.theme-dark, .theme-honey) .file-tab, :is(.theme-dark, .theme-honey) .editor-mode, :is(.theme-dark, .theme-honey) .editor-mode-btn, :is(.theme-dark, .theme-honey) .panel-footer, :is(.theme-dark, .theme-honey) .panel-footer span, :is(.theme-dark, .theme-honey) .text-side small, :is(.theme-dark, .theme-honey) .equation-entry small, :is(.theme-dark, .theme-honey) .line-numbers, :is(.theme-dark, .theme-honey) .line-numbers span, :is(.theme-dark, .theme-honey) .line-outputs { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .line-output-error, :is(.theme-dark, .theme-honey) .parse-error, :is(.theme-dark, .theme-honey) .parse-error p { color: var(--t-err); }
+:is(.theme-dark, .theme-honey) .parse-error { background: var(--t-err-bg); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .equation-entry { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .equation-entry math-field { background: var(--t-field); color: var(--t-text); border-color: var(--t-line); color-scheme: var(--t-scheme); }
+:is(.theme-dark, .theme-honey) .equation-entry button, :is(.theme-dark, .theme-honey) .primary-button { background: var(--t-accent); border-color: var(--t-accent); color: var(--t-on-accent); }
+:is(.theme-dark, .theme-honey) .panel-collapse { background: var(--t-surface); color: var(--t-muted); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .panel-collapse:hover { background: var(--t-surface2); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .output-separator { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .workspace-editor::placeholder { color: var(--t-muted); }
+
+/* Node editor */
+:is(.theme-dark, .theme-honey) .canvas-stage { background: var(--t-bg); }
+:is(.theme-dark, .theme-honey) .canvas-grid { background-image: radial-gradient(circle, var(--t-dots) 1px, transparent 1.1px); }
+:is(.theme-dark, .theme-honey) .node-card { background: var(--t-surface); box-shadow: var(--t-card-shadow); }
+:is(.theme-dark, .theme-honey) .node-header { background: var(--t-surface2); }
+:is(.theme-dark, .theme-honey) .node-title, :is(.theme-dark, .theme-honey) .editable-name, :is(.theme-dark, .theme-honey) .name-kind { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .node-drag-grip, :is(.theme-dark, .theme-honey) .node-type, :is(.theme-dark, .theme-honey) .node-action { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .node-action:hover { background: var(--t-surface2); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .node-column + .node-column, :is(.theme-dark, .theme-honey) .column-divider { border-color: var(--t-line); background: var(--t-line); }
+:is(.theme-dark, .theme-honey) .column-heading { background: var(--t-colhead); color: #fff; border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .grid-row { background: var(--t-cell); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .grid-row:hover { background: var(--t-cell); }
+:is(.theme-dark, .theme-honey) .cell-formula, :is(.theme-dark, .theme-honey) .value-grid-row input, :is(.theme-dark, .theme-honey) .append-row input, :is(.theme-dark, .theme-honey) .name-input { background: var(--t-field); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .value-grid { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .value-grid-row + .value-grid-row, :is(.theme-dark, .theme-honey) .value-grid-row > * + *, :is(.theme-dark, .theme-honey) .append-row { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .append-row, :is(.theme-dark, .theme-honey) .append-row input { color: var(--t-link); }
+:is(.theme-dark, .theme-honey) .empty-column { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .cell-formula-invalid, :is(.theme-dark, .theme-honey) .cell-formula-invalid:focus, :is(.theme-dark, .theme-honey) .append-error, :is(.theme-dark, .theme-honey) .canvas-error { background: var(--t-err-bg); color: var(--t-err); }
+:is(.theme-dark, .theme-honey) .canvas-toolbar { background: var(--t-surface); border-color: var(--t-line); box-shadow: var(--t-card-shadow); }
+:is(.theme-dark, .theme-honey) .canvas-toolbar button, :is(.theme-dark, .theme-honey) .canvas-toolbar > span:not(.toolbar-separator), :is(.theme-dark, .theme-honey) .canvas-hint { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .canvas-toolbar button:hover { background: var(--t-surface2); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .snap-hint { background: var(--t-surface); color: var(--t-link); }
+:is(.theme-dark, .theme-honey) .group-label { color: var(--t-link); }
+:is(.theme-dark, .theme-honey) .help-modal { background: var(--t-bg); border-color: var(--t-line); }
+
+/* Honey chrome: ribbon, title bar, tabs, status bar */
+.theme-honey .titlebar .brand-name, .theme-honey .ribbon-tab:hover, .theme-honey .ribbon-tab-active, .theme-honey .ribbon-tab-file, .theme-honey .ribbon-collapse:hover, .theme-honey .pane-tab:hover, .theme-honey .pane-tab.tab-active, .theme-honey .sheet-tabs button:hover, .theme-honey .sheet-tabs .tab-active, .theme-honey .rb-color-clear:hover { color: var(--chrome-text); }
+.theme-honey .ribbon { border-bottom-color: var(--chrome-line); }
+.theme-honey .statusbar, .theme-honey .sheet-formula-bar { border-top-color: var(--chrome-line); border-bottom-color: var(--chrome-line); }
+.theme-honey .rb:active:not(:disabled), .theme-honey .rb-color-clear:hover { background: #dcbb82; }
+.theme-honey .rb-active { background: #e2bd7c; border-color: #b98a3e; }
+.theme-honey .rb-select select, .theme-honey .name-box, .theme-honey .fx-input { background: var(--t-field); color: var(--chrome-text); }
+.theme-honey .rb-menu-list { background: #f7e8cf; box-shadow: 0 10px 28px #6b4a1a44; }
+.theme-honey .rb-menu-list button:hover { background: #ecd09b; }
+.theme-honey .fx-label { color: var(--chrome-muted); }
+.theme-honey .status-error { color: #a5362b; }
+.theme-honey .quick-access button, .theme-honey .titlebar-gear { color: var(--chrome-text); }
+.theme-honey .pane-divider { background: var(--t-line); }
+.theme-honey .column-heading .editable-name, .theme-honey .column-heading .column-name { color: #fff3dc; }
+:is(.theme-dark, .theme-honey) .sail-graph-panel { background: var(--t-bg); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .sail-graph-panel > header, :is(.theme-dark, .theme-honey) .sail-graph-fields fieldset { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .sail-graph-panel > header button, :is(.theme-dark, .theme-honey) .sail-graph-view > header button { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .sail-graph-fields legend { color: var(--t-muted); }
+:is(.theme-dark, .theme-honey) .sail-graph-fields input:not([type=checkbox]), :is(.theme-dark, .theme-honey) .sail-graph-fields select, :is(.theme-dark, .theme-honey) .sail-graph-fields button { background: var(--t-field); color: var(--t-text); border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .sail-graph-view { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .sail-graph-view > header { background: var(--t-surface2); color: var(--t-text); }
+.theme-honey .column-heading .editable-name.variable-name { color: #fff3dc; }
