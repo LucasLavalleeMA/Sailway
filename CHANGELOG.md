@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-18
 
 ### Added
 
 - Honey theme, and the Text and Node editors now follow the selected theme.
-- Drag on empty canvas to select several nodes (Shift or Ctrl adds). Move, delete or format them together. Pan with the middle mouse button, Alt+drag or Space+drag.
+- Select several nodes by Shift- or Ctrl-dragging on empty canvas (it adds to the selection). Move, delete or format them together.
 - The Help function list and the Insert > Function menu now cover every documented Math.js function.
 - Scrollbars reserve their own gutter instead of overlaying content.
 - Numbers in the Node view use the variable's number format, and per-cell borders, fills and table styles show there too.
@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- The node collapse and expand buttons act on their own node instead of whichever node was selected.
 - Preferences and Help text was unreadable in the dark theme.
 - Honey theme: unreadable Symbol and Unit fields and table-style labels.
 - The node close and collapse buttons stay right-aligned.

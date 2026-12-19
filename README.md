@@ -1,8 +1,17 @@
-# Sailway
+# Sailway: a text-first math workspace
 
-Sailway is a text-first mathematical workspace. One plain-text script defines your variables, and a
-spreadsheet, a node graph and plots are live, editable views of it. Think of a cross between Desmos,
-Excel, MATLAB and a node editor, where the text is always the single deterministic source of truth.
+[![Latest release](https://img.shields.io/github/v/release/LucasLavalleeMA/Sailway)](https://github.com/LucasLavalleeMA/Sailway/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/LucasLavalleeMA/Sailway)](LICENSE)
+[![Try it online](https://img.shields.io/badge/try%20it-online-2563eb)](https://lucaslavallee.com/sailway/app/)
+
+**Sailway is a free, open-source math workspace.** You write one plain-text script that defines your
+variables, and a spreadsheet, a node graph and plots are live, editable views of it. Think of a cross
+between Desmos, Excel, MATLAB and a node editor, where the text is always the single deterministic
+source of truth. It runs in any modern browser and as a Windows desktop app.
+
+[Try it in your browser](https://lucaslavallee.com/sailway/app/) | [Download for Windows](https://github.com/LucasLavalleeMA/Sailway/releases/latest) | [Documentation](docs/README.md)
+
+![Sailway: a text-first math workspace](docs/media/social-preview.png)
 
 ```text
 Trials = [1, 2, 3, 4, 5]
@@ -42,6 +51,27 @@ browsers download a copy instead.
   with autocomplete and a searchable function reference.
 - **Home screen** with a blank workspace, bundled templates, recent and pinned files.
 - Light, dark or system theme, panes you can pin, reorder and view side by side.
+
+## Frequently asked questions
+
+**What is Sailway?** A free, MIT-licensed workspace for calculations and data. Instead of clicking
+cells or wiring boxes, you write variables in a short MATLAB-style script and Sailway shows the same
+model as a spreadsheet, a node graph and plots at once.
+
+**Is it an alternative to MATLAB, Excel or Desmos?** It covers the everyday part of each: vectors and
+matrices with Math.js, spreadsheet functions and formatting, and live plots. It does not replace
+toolboxes or Simulink.
+
+**Can it handle large data?** Yes. A 100,000 point vector evaluates in about 0.1 seconds per edit. Nodes
+draw only the first cells (20 by default, adjustable in Preferences), the sheet draws only the rows in
+view, and big line graphs use WebGL. A pause button next to the output column stops evaluating while you
+type.
+
+**Does it need an account or an internet connection?** No. Everything runs locally; files are plain
+`.sail` text you can keep in Git.
+
+**Which platforms does it run on?** Any modern browser (Chrome or Edge can save back to a chosen file)
+and Windows 10 or 11 x64 as a desktop app.
 
 ## Documentation
 

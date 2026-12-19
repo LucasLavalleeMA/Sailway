@@ -891,9 +891,9 @@ function App() {
     if (!id || !next || next === selectedSymbol()) { input.value = selectedSymbol(); return; }
     try { store.setVariableName(id, next); operationError.value = ''; } catch (error) { input.value = selectedSymbol(); operationError.value = error instanceof Error ? error.message : String(error); }
   };
-  const applyFormat = (patch: { [K in keyof VariableFormat]?: VariableFormat[K] | null }) => {
+  const applyFormat = (patch: { [K in keyof VariableFormat]?: VariableFormat[K] | null }, targetIds?: string[]) => {
     try {
-      const ids = selectedNodeIds();
+      const ids = targetIds ?? selectedNodeIds();
       if (!ids.length) throw new Error('Select a variable first');
       store.setVariableFormat(ids, patch);
       operationError.value = '';
@@ -2040,7 +2040,7 @@ function App() {
                   <span class="node-drag-grip" aria-hidden="true">⠿</span>
                   <span class="node-title"><EditableName dragThrough value={label} kind="node" onSave={(name) => rename('node', node.id, name)} /></span>
                   <span class="node-type">{grouped ? `${visualNode.members.length} variables` : node.id}</span>
-                  <button class="node-action" title={visualNode.collapsed ? 'Expand' : 'Collapse'} aria-label={visualNode.collapsed ? 'Expand node' : 'Collapse node'} onPointerDown={(event) => event.stopPropagation()} onClick={() => applyFormat({ Collapsed: visualNode.collapsed ? null : true })}>{visualNode.collapsed ? '▸' : '▾'}</button>
+                  <button class="node-action" title={visualNode.collapsed ? 'Expand' : 'Collapse'} aria-label={visualNode.collapsed ? 'Expand node' : 'Collapse node'} onPointerDown={(event) => event.stopPropagation()} onClick={() => applyFormat({ Collapsed: visualNode.collapsed ? null : true }, visualNode.members.map((member) => member.id))}>{visualNode.collapsed ? '▸' : '▾'}</button>
                   <button class="node-action node-delete" title="Delete node" aria-label={`Delete ${visualNode.members.map((member) => member.title).join(', ')}`} onPointerDown={(event) => event.stopPropagation()} onClick={() => requestDelete(visualNode.members.map((member) => member.id))}>×</button>
                 </header>
                 <div class="node-ports input-ports">{visualNode.inputs.map((port) => renderPort(port, 'input'))}</div>
@@ -2073,7 +2073,7 @@ function App() {
                           format={member.format}
                           cellFormatAt={(row, column) => { const place = placements.get(member.id); return place ? cellFormats[cellKey(place.col + column, place.row + 1 + row)] : undefined; }}
                           collapsed={visualNode.collapsed}
-                          onExpand={() => applyFormat({ Collapsed: null })}
+                          onExpand={() => applyFormat({ Collapsed: null }, visualNode.members.map((member) => member.id))}
                           onEdit={isLiteralCell(cell)
                             ? (row, column, input) => editGridValue(member.id, cell.id, cell.value, row, column, input)
                             : undefined}

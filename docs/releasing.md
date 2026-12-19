@@ -29,6 +29,13 @@ The workflow fails early if any of them disagree with the tag.
    `x86_64-pc-windows-msvc` with the NSIS bundler, checks that the executable is a real x64 binary,
    and publishes a GitHub release.
 
+## Website
+
+The web build is also published at <https://lucaslavallee.com/sailway/> (landing page, the app at `/sailway/app/`,
+documentation, changelog, sitemap and `llms.txt`). After a release, run `npm run build` and copy `dist/`
+into the `sailway/app` folder of the website repository (`src/sites/lucaslavallee.com`), and refresh the
+generated landing, documentation and changelog pages. The site deploys on push to its `main` branch.
+
 ## Assets
 
 Each release has two files (shown on the release page as `Sailway-<version>-windows-x64-setup.exe` and
