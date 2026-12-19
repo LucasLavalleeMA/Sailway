@@ -571,7 +571,7 @@ export class WorkspaceStore {
         nodes: workspace.nodes.map((node) => node.id === target.id
           ? { ...node, outputs: node.outputs.map((cell) => cell.id === expression.id ? { ...cell, formula: transformed } : cell) }
           : node),
-      });
+      }, true);
       return;
     }
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(output.name)) {
@@ -758,10 +758,12 @@ export class WorkspaceStore {
     });
   }
 
-  private commit(workspace: Workspace): void {
+  /** `reorder` moves definitions (and the variables they depend on) so every variable comes after what it uses. */
+  private commit(workspace: Workspace, reorder = false): void {
     if (this.parseError.value) throw new Error('Fix the workspace text before changing the canvas');
     validateWorkspace(workspace);
-    const text = this.serialize(workspace);
+    let text = this.serialize(workspace);
+    if (reorder && this.calculatorMode) text = sortCalculatorDefinitions(text);
     const prepared = this.calculatorMode ? calculatorToWorkspace(text) : workspace;
     const snapshot = cloneWorkspace(calculateWorkspace(prepared));
     if (text !== this.text.value) this.recordHistory();

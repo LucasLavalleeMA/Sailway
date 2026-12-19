@@ -383,3 +383,15 @@ test('reading an Excel workbook gives rows and sheet names', async () => {
   assert.deepEqual((await readRows('book.xlsx', bytes, 'Run2')).rows, [['Speed'], ['9']]);
   assert.deepEqual((await readRows('t.csv', new TextEncoder().encode('a,b\n1,2\n'))).rows, [['a', 'b'], ['1', '2']]);
 });
+
+test('wiring a variable to one defined later moves the definitions into dependency order', () => {
+  const s = store('a = 2\ny = a * 10\nz = 5\n');
+  const y = s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === 'y'));
+  const z = s.workspace.value.nodes.find((n) => n.outputs.some((o) => o.name === 'z'));
+  const input = y.inputs.find((cell) => cell.name === 'a');
+  s.connect({ nodeId: z.id, cellId: 'result' }, { nodeId: y.id, cellId: input.id });
+  assert.equal(s.parseError.value, null);
+  const lines = s.text.value.split('\n').filter((l) => /^[a-z] =/.test(l));
+  assert.ok(lines.findIndex((l) => l.startsWith('z =')) < lines.findIndex((l) => l.startsWith('y =')), s.text.value);
+  assert.equal(outputOf(s, 'y'), 50);
+});
