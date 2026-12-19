@@ -626,10 +626,11 @@ function App() {
     for (const [input, draft] of draftsRef.current) {
       if (!input.isConnected) {
         draftsRef.current.delete(input);
+      } else if (document.activeElement !== input) {
+        // Once a field loses focus its edit was committed or reverted, so it can no longer block saving.
+        draftsRef.current.delete(input);
       } else if (input.value !== draft.value) {
         changed = true;
-      } else if (document.activeElement !== input) {
-        draftsRef.current.delete(input);
       }
     }
     return changed || Boolean(equationRef.current?.value.trim());
@@ -1288,7 +1289,7 @@ function App() {
     try {
       const focused = document.activeElement;
       if (focused instanceof HTMLInputElement && isDraftInput(focused)) focused.blur();
-      if (hasDrafts()) throw new Error('Finish or clear the current edit before saving');
+      // Text still sitting in an entry field is not part of the workspace, so it never blocks saving.
       const text = store.textForSaving();
       const documentId = store.documentId.value;
       const file = files.value.get(documentId) ?? { name: 'workspace.sail', handle: null };
