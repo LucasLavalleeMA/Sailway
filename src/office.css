@@ -442,3 +442,26 @@ td.cell-active .sheet-resize, td.sheet-data:hover .sheet-resize { display: block
 .home-version-badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: #d3e5f6; color: #0b5cad; font-size: 11px; letter-spacing: 0; font-weight: 600; }
 .theme-dark .home-version { color: #a7a2a1; }
 .theme-dark .home-version-badge { background: #2d4a68; color: #cfe0f2; }
+
+/* Accessibility: keyboard focus, hit targets, legible hints, reduced motion (look and feel unchanged) */
+:focus-visible { outline: 2px solid #4aa3ff; outline-offset: 1px; }
+.sheet-wrap:focus-visible, .home-view :focus-visible, .info-pane :focus-visible, .document-dialog :focus-visible, .text-side :focus-visible { outline-color: #0073d4; }
+.sheet-wrap:focus-visible { outline-offset: -2px; }
+.pane-tab-main:focus-visible, [role="tab"]:focus-visible, .rb-button:focus-visible, .name-box:focus-visible, .fx-input:focus-visible { outline-offset: -2px; }
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
+.rb-color-clear::after, .sail-graph-action::after, .output-separator::after { content: ""; position: absolute; inset: -4px; }
+.sail-graph-action { position: relative; min-width: 24px; min-height: 24px; }
+.output-separator { position: relative; }
+.output-separator::after { inset: 0 -4px; }
+.editor-mode-btn { min-height: 24px; padding: 2px 8px; }
+.editor-mode, .editor-mode-btn { font-size: 11px; letter-spacing: .3px; }
+.panel-kicker { font-size: 11px; }
+.file-tab, .fx-hint, .unit-badge { font-size: 11px; }
+.syntax-link { font-size: 12px; }
+.text-side small, .panel-footer, .panel-footer span { color: #5a5755; font-size: 11px; }
+.panel-kicker, .editor-mode { color: #5a5755; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+.line-numbers, .line-numbers span { color: #707070; font-size: 11px; }
+.node-type { font-size: 11px; }

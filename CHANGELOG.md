@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Visible keyboard focus rings, larger hit areas, higher-contrast hints and line numbers, 11px minimum text, and reduced-motion support.
+- Alt+arrow keys move the selected sheet variable block.
+
 ## 1.0.0
 
 First public release.

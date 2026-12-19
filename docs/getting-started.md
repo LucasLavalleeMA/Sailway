@@ -46,6 +46,7 @@ open directly into the Text pane. The version appears on the Home page.
 | Delete / Backspace | Clear cells, or delete the selected node |
 | Enter / Escape | Commit / cancel a cell edit |
 | Tab / Enter in the suggestion list | Accept a function name |
+| Alt+arrows (Sheet) | Move the selected variable block one cell, a keyboard alternative to dragging |
 
 ## Preferences
 

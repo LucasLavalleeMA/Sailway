@@ -439,6 +439,26 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
   };
 
 
+  /** Applies a planned move or swap (used by dragging and by Alt+arrow keys). */
+  const commitMove = (g: MoveGhost) => {
+    if (!g.valid) { onError(g.reason ?? 'That spot overlaps another variable'); return; }
+    try {
+      store.transaction(() => {
+        const moves = g.swapWith
+          ? [{ id: g.nodeId, dc: g.dc, dr: g.dr }, { id: g.swapWith, dc: -g.dc, dr: -g.dr }]
+          : g.set.map((id) => ({ id, dc: g.dc, dr: g.dr }));
+        const before = new Map(moves.map(({ id }) => [id, blockOf(id)]));
+        const cellMoves = moves.map(({ id, dc, dr }) => ({ cells: blockCellList(id), colDelta: dc, rowDelta: dr }));
+        for (const { id, dc, dr } of moves) {
+          const block = before.get(id)!;
+          store.setVariableFormat([id], { Column: block.col + dc + 1, Row: block.row + dr + 1 });
+        }
+        if (Object.keys(store.workspace.value.cellFormats ?? {}).length) store.updateDecoration((formats) => moveCellFormats(formats, cellMoves));
+      });
+      sel.value = { col: g.col, row: g.row, col2: g.col, row2: g.row };
+    } catch (error) { fail(error); }
+  };
+
   useEffect(() => {
     const cellAt = (event: PointerEvent) => {
       const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('td[data-c]') as HTMLElement | null;
@@ -462,22 +482,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
       const g = ghost.peek();
       ghost.value = null;
       if (!move?.active || !g) return;
-      if (!g.valid) { onError(g.reason ?? 'That spot overlaps another variable'); return; }
-      try {
-        store.transaction(() => {
-          const moves = g.swapWith
-            ? [{ id: g.nodeId, dc: g.dc, dr: g.dr }, { id: g.swapWith, dc: -g.dc, dr: -g.dr }]
-            : g.set.map((id) => ({ id, dc: g.dc, dr: g.dr }));
-          const before = new Map(moves.map(({ id }) => [id, blockOf(id)]));
-          const cellMoves = moves.map(({ id, dc, dr }) => ({ cells: blockCellList(id), colDelta: dc, rowDelta: dr }));
-          for (const { id, dc, dr } of moves) {
-            const block = before.get(id)!;
-            store.setVariableFormat([id], { Column: block.col + dc + 1, Row: block.row + dr + 1 });
-          }
-          if (Object.keys(store.workspace.value.cellFormats ?? {}).length) store.updateDecoration((formats) => moveCellFormats(formats, cellMoves));
-        });
-        sel.value = { col: g.col, row: g.row, col2: g.col, row2: g.row };
-      } catch (error) { fail(error); }
+      commitMove(g);
     };
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
@@ -496,6 +501,13 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv }: {
       else moveTo(active.col + dc, active.row + dr);
     };
     const column = activeColumn;
+    if (event.altKey && !mod && column && event.key.startsWith('Arrow')) {
+      // Keyboard alternative to dragging: Alt+arrows move the selected variable block one cell.
+      event.preventDefault();
+      const dc = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0, dr = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+      commitMove(planMove(column.nodeId, [column.nodeId], active.col + dc, active.row + dr, active.col, active.row));
+      return;
+    }
     switch (event.key) {
       case 'ArrowDown': if (mod && column) { event.preventDefault(); moveTo(active.col, column.gridRow + Math.max(1, column.rowCount), extend); } else jump(0, 1); return;
       case 'ArrowUp': if (mod && column) { event.preventDefault(); moveTo(active.col, column.gridRow, extend); } else jump(0, -1); return;
