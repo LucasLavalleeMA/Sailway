@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { useSignal } from '@preact/signals';
 import { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
-import { cellRowHeight, editLiteralValue, isLiteralCell, valueRows } from '../core/grid';
+import { cellRowHeight, editLiteralValue, isLiteralCell, setCellRenderLimit, valueRows, valueSize, visibleShape } from '../core/grid';
 import { loadPreferences, savePreferences, type Preferences } from '../prefs';
 import { readAngleMode, writeAngleMode } from '../core/calculator';
 import type { AngleMode } from '../core/angles';
@@ -33,6 +33,9 @@ type PaneId = 'home' | 'text' | 'nodes' | 'sheet' | 'graph' | 'help' | 'prefs';
 // Panes that exist only while open (like the graph editor); they get a close button on the bar.
 const TRANSIENT: PaneId[] = ['graph', 'help', 'prefs'];
 const PANE_KEY = 'sailway:panes';
+// Node layout reads the cell limit, so it is set before the first workspace is laid out.
+setCellRenderLimit(loadPreferences().nodeCellLimit);
+
 const PANE_LABELS: Record<PaneId, string> = { home: 'Home', text: 'Text', nodes: 'Nodes', sheet: 'Sheet', graph: 'Graph', help: 'Help', prefs: 'Preferences' };
 const PANE_ICONS: Record<PaneId, string> = { home: 'home', text: 'text', nodes: 'nodes', sheet: 'sheet', graph: 'chart', help: 'help', prefs: 'gear' };
 interface PaneState { order: PaneId[]; selected: PaneId[]; pinned: PaneId[] }
@@ -170,7 +173,7 @@ function visualNodes(workspace: Workspace, overrides?: ReadonlyMap<string, Point
       .map((cell) => ({ node: member, cell })));
     const outputs = members.flatMap((member) => member.outputs.map((cell) => ({ node: member, cell })));
     const collapsed = members.every((member) => member.format?.Collapsed === true);
-    const contentWidth = collapsed ? 0 : Math.max(0, ...members.flatMap((member) => member.outputs.map((cell) => Math.max(1, ...valueRows(cell.value).map((row) => row.length)) * CELL_WIDTH + 2)));
+    const contentWidth = collapsed ? 0 : Math.max(0, ...members.flatMap((member) => member.outputs.map((cell) => { const size = valueSize(cell.value); return Math.max(1, visibleShape(size.rows, size.cols).cols) * CELL_WIDTH + 2; })));
     const owner = workspace.groups.find((item) => item.id === node.groupId);
     const heading = owner?.name ?? owner?.calculatorAlias ?? node.calculatorCommand?.name ?? node.calculatorCommand?.alias ?? node.title;
     // Header chrome (grip, collapse, delete, padding) plus the name, so the title always fits.
@@ -333,8 +336,10 @@ function ValueGrid({ value, onEdit, format, cellFormatAt, collapsed, onExpand, p
   if (collapsed) {
     return <button class="collapsed-summary" title="Expand" onPointerDown={(event) => event.stopPropagation()} onClick={onExpand}>▸ {rows.length}×{baseCols} values</button>;
   }
-  const rowCount = preview ? Math.max(rows.length, preview.rows) : rows.length;
-  const colCount = preview ? Math.max(baseCols, preview.cols) : baseCols;
+  // Only the first cells up to the render limit are drawn; the rest stay in the value (and the sheet).
+  const shown = visibleShape(preview ? Math.max(rows.length, preview.rows) : rows.length, preview ? Math.max(baseCols, preview.cols) : baseCols);
+  const rowCount = shown.rows;
+  const colCount = shown.cols;
   let removed = 0;
   if (preview) rows.forEach((row, r) => row.forEach((item, c) => { if ((r >= preview.rows || c >= preview.cols) && item !== undefined && cellValue(item) !== '') removed++; }));
   const changed = preview && (preview.rows !== rows.length || preview.cols !== baseCols);
@@ -366,6 +371,7 @@ function ValueGrid({ value, onEdit, format, cellFormatAt, collapsed, onExpand, p
           </div>
         ))}
       </div>
+      {shown.truncated && !preview && <div class="value-more" title="Change how many cells a node shows in Preferences">Showing {Math.min(rows.length, rowCount)}×{Math.min(baseCols, colCount)} of {rows.length}×{baseCols}</div>}
       {resizable && !preview && onResizeStart && <>
         <div class="value-handle handle-x" title="Drag to add or remove columns" onPointerDown={(event) => onResizeStart('x', event as PointerEvent, wrap.current)} />
         <div class="value-handle handle-y" title="Drag to add or remove rows" onPointerDown={(event) => onResizeStart('y', event as PointerEvent, wrap.current)} />
@@ -414,7 +420,7 @@ function FormulaInput({ cell, onEdit, onHistoryBreak }: { cell: CellModel; onEdi
 
 function AppendRow({ store, node, cell }: { store: WorkspaceStore; node: GraphNode; cell: CellModel }) {
   const error = useSignal('');
-  const isMultiColumn = valueRows(cell.value).some((row) => row.length > 1);
+  const isMultiColumn = valueSize(cell.value).cols > 1;
   const append = (input: HTMLInputElement) => {
     const expression = input.value;
     if (!expression.trim()) return;
@@ -774,7 +780,14 @@ function App() {
     else deleteDialog.value = ids;
   };
 
-  const setPreferences = (next: Preferences) => { prefs.value = next; savePreferences(next); };
+  const setPreferences = (next: Preferences) => {
+    const relayout = next.nodeCellLimit !== prefs.value.nodeCellLimit;
+    prefs.value = next;
+    savePreferences(next);
+    setCellRenderLimit(next.nodeCellLimit);
+    // Node heights depend on how many cells they draw, so lay the nodes out again (the text is unchanged).
+    if (relayout && !store.parseError.value) store.replaceFromText(store.text.value);
+  };
 
   const selectedNodeIds = (): string[] => {
     const own = selectedVar.value;
@@ -2104,6 +2117,9 @@ function App() {
               {([['ask', 'Ask every time'], ['node', 'Delete only the node (keep the variables)'], ['variables', 'Delete the node and all its variables']] as const).map(([value, text]) => (
                 <label class="check-row" key={value}><input type="radio" name="delete-behavior" checked={prefs.value.deleteGroupBehavior === value} onChange={() => setPreferences({ ...prefs.value, deleteGroupBehavior: value })} /> {text}</label>
               ))}
+              <h3>Nodes view</h3>
+              <label class="check-row">Show at most <input type="number" class="pref-number" min={1} max={10000} step={1} value={prefs.value.nodeCellLimit} aria-label="Cells shown per variable in a node" onChange={(event) => { const value = Math.round(Number(event.currentTarget.value)); if (Number.isFinite(value) && value >= 1 && value <= 10000) setPreferences({ ...prefs.value, nodeCellLimit: value }); else event.currentTarget.value = String(prefs.value.nodeCellLimit); }} /> cells per variable</label>
+              <p class="pref-note">Larger values stay complete in the text, the sheet and graphs; a node only draws the first cells. Drawing thousands of cells slows the Nodes view.</p>
               <h3 class="project-setting">This project</h3>
               <p class="pref-note">Saved in the workspace file as an <code>AngleMode("…")</code> line at the top. You can also call it again further down to switch units for the lines after it.</p>
               <div class="pref-title">Angle unit</div>
@@ -2247,9 +2263,16 @@ ColumnWidth(3, 140)`}</code></pre>
           <div class="text-main">
           <div class="editor-toolbar">
             <span class="file-tab">{files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}{store.hasUnsavedChanges ? ' •' : ''}</span>
-            <button class="editor-mode editor-mode-btn" title={outputCollapsed.value ? 'Show the output column' : 'Collapse the output column'} onClick={() => { outputCollapsed.value = !outputCollapsed.value; }}>OUTPUT {outputCollapsed.value ? '▸' : '▾'}</button>
+            <span class="editor-toolbar-actions">
+              <button class="editor-mode editor-mode-btn" title={outputCollapsed.value ? 'Show the output column' : 'Collapse the output column'} onClick={() => { outputCollapsed.value = !outputCollapsed.value; }}>OUTPUT {outputCollapsed.value ? '▸' : '▾'}</button>
+              <button class={`editor-mode editor-mode-btn run-toggle ${store.paused.value ? 'run-paused' : ''}`} aria-pressed={store.paused.value} aria-label={store.paused.value ? 'Resume updating' : 'Pause updating'} title={store.paused.value ? 'Resume: evaluate the text again as you type' : 'Pause: stop evaluating while you type (for large data)'} onClick={() => store.setPaused(!store.paused.value)}>
+                {store.paused.value
+                  ? <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg>
+                  : <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1h2v8H2zM6 1h2v8H6z" fill="currentColor" /></svg>}
+              </button>
+            </span>
           </div>
-          <div class={`editor-wrap ${outputCollapsed.value ? 'output-collapsed' : ''}`} ref={editorWrapRef}>
+          <div class={`editor-wrap ${outputCollapsed.value ? 'output-collapsed' : ''} ${store.paused.value ? 'outputs-paused' : ''}`} ref={editorWrapRef}>
             <div class="line-numbers" aria-hidden="true">
               {editorText.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}
             </div>
@@ -2271,7 +2294,7 @@ ColumnWidth(3, 140)`}</code></pre>
                   input.value = text;
                   input.setSelectionRange(start, end, direction);
                 }
-                store.replaceFromText(text, typingGroup(event, 'editor'));
+                store.typeText(text, typingGroup(event, 'editor'));
               }}
               onBlur={() => store.breakHistoryGroup()}
               onPointerDown={() => store.breakHistoryGroup()}

@@ -395,3 +395,46 @@ test('wiring a variable to one defined later moves the definitions into dependen
   assert.ok(lines.findIndex((l) => l.startsWith('z =')) < lines.findIndex((l) => l.startsWith('y =')), s.text.value);
   assert.equal(outputOf(s, 'y'), 50);
 });
+
+test('large values: output column summarises, evaluation stays fast, nodes draw at most the cell limit', async () => {
+  const t0 = performance.now();
+  const s = store('x = range(0, 10, 0.0001)\ny = sin(x) .* x\n');
+  assert.ok(performance.now() - t0 < 2000, 'evaluating 100,001 points should not take seconds');
+  assert.equal(s.parseError.value, null);
+  const line = s.lineOutputs.value.find((o) => o.line === 1).text;
+  assert.match(line, /^\[0, 1e-4, .*…, 9\.99999999999\] {2}\(100001 values\)$/);
+  assert.equal(calc.previewValue([1, 2, 3]), '[1, 2, 3]');
+  const grid = await bundle('src/core/grid.ts', 'grid');
+  assert.deepEqual(grid.visibleShape(100001, 1), { rows: 20, cols: 1, truncated: true });
+  assert.deepEqual(grid.visibleShape(5, 5), { rows: 4, cols: 5, truncated: true });
+  assert.deepEqual(grid.visibleShape(3, 3), { rows: 3, cols: 3, truncated: false });
+  grid.setCellRenderLimit(100);
+  assert.deepEqual(grid.visibleShape(5, 5), { rows: 5, cols: 5, truncated: false });
+  grid.setCellRenderLimit(20);
+  assert.deepEqual(grid.valueSize(s.workspace.value.nodes.find((n) => n.id === 'calc-x').outputs[0].value), { rows: 100001, cols: 1 });
+});
+
+test('pausing stores typed text without evaluating; resuming evaluates it', () => {
+  const s = store('a = 2\nb = a * 3\n');
+  s.setPaused(true);
+  s.typeText('a = 5\nb = a * 3\n');
+  assert.equal(s.text.value, 'a = 5\nb = a * 3\n');
+  assert.equal(outputOf(s, 'b'), 6, 'still the old value while paused');
+  s.setPaused(false);
+  assert.equal(outputOf(s, 'b'), 15);
+  s.setPaused(true);
+  s.typeText('a = 7\nb = a * 3\n');
+  // A canvas edit while paused evaluates the typed text first, so it is never lost.
+  s.setVariableFormat(['calc-b'], { Unit: 'm' });
+  assert.match(s.text.value, /^a = 7/);
+  assert.equal(outputOf(s, 'b'), 21);
+});
+
+test('dense line graphs use WebGL and drop markers', async () => {
+  const plots = await bundle('src/core/plots.ts', 'plots');
+  const s = store('x = range(0, 10, 0.001)\nGraph(x)\n');
+  const plot = s.workspace.value.plots[0];
+  const figure = plots.makePlotFigure(plot, s.workspace.value);
+  assert.equal(figure.data[0].type, 'scattergl');
+  assert.equal(figure.data[0].mode, 'lines');
+});

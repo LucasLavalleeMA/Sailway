@@ -808,6 +808,27 @@ export function workspaceToCalculator(workspace: Workspace, originalText?: strin
   return result;
 }
 
+const PREVIEW_ITEMS = 12;
+
+/**
+ * Text for the output column. Large arrays are summarised (first values, the last value and the
+ * size) so formatting never scales with the data: formatting every element of a 100,000 element
+ * vector on each keystroke took seconds.
+ */
+export function previewValue(value: unknown): string {
+  const data = math.isMatrix(value) ? value.valueOf() : value;
+  if (!Array.isArray(data)) return math.format(value as never, { precision: 14 });
+  const one = (item: unknown) => Array.isArray(item) ? row(item) : math.format(item as never, { precision: 14 });
+  const row = (items: unknown[]): string => items.length <= PREVIEW_ITEMS + 1
+    ? `[${items.map(one).join(', ')}]`
+    : `[${items.slice(0, PREVIEW_ITEMS).map(one).join(', ')}, …, ${one(items[items.length - 1])}]`;
+  const matrix = Array.isArray(data[0]);
+  const count = matrix ? data.length * (data[0] as unknown[]).length : data.length;
+  if (count <= 64) return math.format(value as never, { precision: 14 });
+  const size = matrix ? `${data.length}×${(data[0] as unknown[]).length}` : `${data.length} values`;
+  return `${row(data)}  (${size})`;
+}
+
 export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspace): Array<{ line: number; text: string; error?: string }> {
   const script = text.split(separator)[0];
   const lines = script.split(/\r?\n/);
@@ -826,7 +847,7 @@ export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspac
       const definition = /^([A-Za-z][A-Za-z0-9_]*)(?:\s*\([^()]*\))?\s*=/.exec(code);
       const priorNode = definition ? priorById.get(`calc-${definition[1]}`) : priorByLine.get(line);
       const priorOutput = priorNode?.outputs.find((cell) => cell.id === 'result');
-      if (priorOutput?.value !== undefined) entry.text = math.format(priorOutput.value, { precision: 14 });
+      if (priorOutput?.value !== undefined) entry.text = previewValue(priorOutput.value);
       if (priorOutput?.error) entry.error = priorOutput.error;
       const priorProperty = /^([A-Za-z][A-Za-z0-9_]*)\.name\b/.exec(code);
       if (priorProperty) {
@@ -845,7 +866,7 @@ export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspac
         } else if (result.kind === 'definition') {
           const output = priorById.get(result.node.id)?.outputs.find((cell) => cell.id === 'result');
           if (output?.error) entry.error = output.error;
-          else if (output?.value !== undefined) entry.text = math.format(output.value, { precision: 14 });
+          else if (output?.value !== undefined) entry.text = previewValue(output.value);
         }
       } catch (error) {
         entry.error = error instanceof Error ? error.message : String(error);

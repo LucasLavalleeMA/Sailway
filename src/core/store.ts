@@ -64,6 +64,7 @@ interface HistoryState {
   pendingGeometry: Array<[string, { position?: Point; size?: Size }]>;
   selectedPlotId: string | null;
   documentId: number;
+  stale?: boolean;
 }
 
 /**
@@ -88,6 +89,10 @@ export class WorkspaceStore {
   private transactionDepth = 0;
   private transactionRecorded = false;
   private nextDocumentId = 0;
+  /** Text typed while updates are paused has not been evaluated yet. */
+  private stale = false;
+  /** When true, typing in the text editor changes the text only; the interpreter runs again on resume. */
+  readonly paused = signal(false);
 
   constructor(initial: Workspace) {
     validateWorkspace(initial);
@@ -123,6 +128,7 @@ export class WorkspaceStore {
       }]),
       selectedPlotId: this.selectedPlotId.value,
       documentId: this.documentId.value,
+      stale: this.stale,
     };
   }
 
@@ -154,6 +160,7 @@ export class WorkspaceStore {
 
   private restoreHistory(state: HistoryState): void {
     this.calculatorMode = state.calculatorMode;
+    this.stale = state.stale === true;
     this.pendingGeometry.clear();
     for (const [id, geometry] of state.pendingGeometry) this.pendingGeometry.set(id, geometry);
     batch(() => {
@@ -174,6 +181,7 @@ export class WorkspaceStore {
     this.redoStack.push(this.captureHistory());
     this.breakHistoryGroup();
     this.restoreHistory(state);
+    if (!this.paused.value) this.flushPaused();
   }
 
   redo(): void {
@@ -182,6 +190,7 @@ export class WorkspaceStore {
     this.undoStack.push(this.captureHistory());
     this.breakHistoryGroup();
     this.restoreHistory(state);
+    if (!this.paused.value) this.flushPaused();
   }
 
   transaction(action: () => void): void {
@@ -209,7 +218,31 @@ export class WorkspaceStore {
     return valid;
   }
 
+  /** Pause or resume updating the interpreter from typed text. Resuming evaluates what was typed. */
+  setPaused(paused: boolean): void {
+    this.paused.value = paused;
+    if (!paused) this.flushPaused();
+  }
+
+  /** Text typed in the editor: evaluated at once, or only stored while updates are paused. */
+  typeText(text: string, historyGroup?: string): boolean {
+    if (!this.paused.value) return this.replaceFromText(text, historyGroup);
+    if (text === this.text.value) return true;
+    this.recordHistory(historyGroup);
+    this.text.value = text;
+    this.stale = true;
+    return true;
+  }
+
+  /** Evaluate text typed while paused before anything else reads or changes the model. */
+  private flushPaused(): void {
+    if (!this.stale) return;
+    this.stale = false;
+    this.replaceFromText(this.text.value);
+  }
+
   replaceFromText(text: string, historyGroup?: string): boolean {
+    this.stale = false;
     if (text !== this.text.value || this.pendingGeometry.size) this.recordHistory(historyGroup);
     try {
       const calculatorMode = isCalculatorText(text);
@@ -245,6 +278,7 @@ export class WorkspaceStore {
   }
 
   replaceWorkspace(workspace: Workspace): void {
+    this.flushPaused();
     if (this.parseError.value) throw new Error('Fix the workspace text before changing the canvas');
     validateWorkspace(workspace);
     const snapshot = cloneWorkspace(calculateWorkspace(workspace));
@@ -258,6 +292,7 @@ export class WorkspaceStore {
 
   /** Create, update and remove plots as Graph statements in the calculator script. */
   createPlot(ySymbol?: string): string {
+    this.flushPaused();
     if (!this.calculatorMode || this.parseError.value) throw new Error('Open valid calculator text before creating a graph');
     const workspace = this.workspace.value;
     const y = ySymbol ?? workspace.nodes.find((node) => node.source === 'calculator' && node.parameters === undefined)?.outputs[0]?.name;
@@ -283,6 +318,7 @@ export class WorkspaceStore {
   }
 
   updatePlot(id: string, patch: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'ySymbol' | 'series' | 'position' | 'size' | 'sheet' | 'settings'>>): void {
+    this.flushPaused();
     if (!this.calculatorMode || this.parseError.value) throw new Error('Fix the workspace text before changing a graph');
     const old = this.workspace.value.plots?.find((plot) => plot.id === id);
     if (!old) throw new Error(`Unknown graph "${id}"`);
@@ -292,6 +328,7 @@ export class WorkspaceStore {
   }
 
   removePlot(id: string): void {
+    this.flushPaused();
     if (!this.calculatorMode || this.parseError.value) throw new Error('Fix the workspace text before changing a graph');
     const plot = this.workspace.value.plots?.find((item) => item.id === id);
     if (!plot) throw new Error(`Unknown graph "${id}"`);
@@ -333,6 +370,7 @@ export class WorkspaceStore {
   }
 
   setVariableName(nodeId: string, name: string): void {
+    this.flushPaused();
     if (this.parseError.value) throw new Error('Fix the workspace text before changing the canvas');
     const node = this.workspace.value.nodes.find((item) => item.id === nodeId);
     if (!node) throw new Error(`Unknown node "${nodeId}"`);
@@ -348,6 +386,7 @@ export class WorkspaceStore {
 
   /** Apply font/alignment/collapse properties to variables as MATLAB-style property lines. null removes one. */
   setVariableFormat(nodeIds: string[], patch: { [K in keyof VariableFormat]?: VariableFormat[K] | null }): void {
+    this.flushPaused();
     if (this.parseError.value) throw new Error('Fix the workspace text before formatting');
     if (!this.calculatorMode) throw new Error('Formatting requires calculator text');
     let text = this.text.value;
@@ -369,6 +408,7 @@ export class WorkspaceStore {
    * as canonical Format(...) / ColumnWidth(...) lines so the text stays the source of truth.
    */
   updateDecoration(change: (formats: Record<string, CellFormat>, widths: Record<string, number>) => void): void {
+    this.flushPaused();
     if (this.parseError.value) throw new Error('Fix the workspace text before formatting');
     if (!this.calculatorMode) throw new Error('Formatting requires calculator text');
     const formats: Record<string, CellFormat> = {};
@@ -380,6 +420,7 @@ export class WorkspaceStore {
   }
 
   setNodeName(nodeId: string, name: string): void {
+    this.flushPaused();
     if (this.parseError.value) throw new Error('Fix the workspace text before changing the canvas');
     const workspace = this.workspace.value;
     const node = workspace.nodes.find((item) => item.id === nodeId);
@@ -403,6 +444,7 @@ export class WorkspaceStore {
   }
 
   updateNodePositions(changes: Array<{ nodeId: string; position: Point }>): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     const positions = new Map<string, Point>();
     for (const { nodeId, position } of changes) {
@@ -418,6 +460,7 @@ export class WorkspaceStore {
   }
 
   updateNodeSize(nodeId: string, size: Size): void {
+    this.flushPaused();
     if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
       throw new Error('Node width and height must be finite positive numbers');
     }
@@ -432,6 +475,7 @@ export class WorkspaceStore {
   }
 
   updateNodeGroupSize(nodeIds: string[], size: Size): void {
+    this.flushPaused();
     if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
       throw new Error('Node width and height must be finite positive numbers');
     }
@@ -464,6 +508,7 @@ export class WorkspaceStore {
   }
 
   setCellFormula(nodeId: string, cellId: string, formula: string, latex?: string, historyGroup?: string): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     const node = workspace.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw new Error(`Unknown node "${nodeId}"`);
@@ -533,6 +578,7 @@ export class WorkspaceStore {
   }
 
   appendCellValue(nodeId: string, cellId: string, expression: string): void {
+    this.flushPaused();
     const node = this.workspace.value.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw new Error(`Unknown node "${nodeId}"`);
     const cell = node.outputs.find((candidate) => candidate.id === cellId);
@@ -544,6 +590,7 @@ export class WorkspaceStore {
   }
 
   connect(from: PortRef, to: PortRef): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     portExists(workspace, from, 'output');
     portExists(workspace, to, 'input');
@@ -608,6 +655,7 @@ export class WorkspaceStore {
   }
 
   disconnect(wireId: string): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     const wire = workspace.wires.find((candidate) => candidate.id === wireId);
     if (!wire) throw new Error(`Unknown wire "${wireId}"`);
@@ -623,6 +671,7 @@ export class WorkspaceStore {
   }
 
   removeNodes(nodeIds: string[]): void {
+    this.flushPaused();
     this.transaction(() => this.removeNodesNow(nodeIds));
   }
 
@@ -679,6 +728,7 @@ export class WorkspaceStore {
   }
 
   groupNodes(nodeIds: string[]): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     const selected = [...new Set(nodeIds)];
     if (selected.length !== nodeIds.length) throw new Error('A node may only appear once in a group');
@@ -719,6 +769,7 @@ export class WorkspaceStore {
   }
 
   ungroupNode(nodeId: string): void {
+    this.flushPaused();
     const workspace = this.workspace.value;
     const node = workspace.nodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw new Error(`Unknown node "${nodeId}"`);

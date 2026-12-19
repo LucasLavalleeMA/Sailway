@@ -1,6 +1,6 @@
 import { format } from 'mathjs';
 import type { CellModel, VariableFormat, Workspace } from './model';
-import { isLiteralCell, valueRows } from './grid';
+import { isLiteralCell, valueData, valueRows } from './grid';
 
 /**
  * Pure helpers behind the spreadsheet view. The sheet never owns data: every edit is turned into a
@@ -41,8 +41,7 @@ export function columnIndexFromLetters(letters: string): number {
 }
 
 function toData(value: unknown): unknown {
-  return typeof value === 'object' && value !== null && 'toArray' in value && typeof value.toArray === 'function'
-    ? value.toArray() : value;
+  return valueData(value);
 }
 
 function shapeOf(value: unknown): 'scalar' | 'vector' | 'matrix' {

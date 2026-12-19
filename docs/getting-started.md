@@ -12,6 +12,11 @@ Sailway has a ribbon on top, a pane area in the middle and a tab bar at the bott
   Preferences close with their X.
 - **Status bar**: save state, the number of variables and links, and short notices such as "Saved".
 
+- **Output column and pause**: the Text pane shows each line's value beside it; arrays longer than 64 values
+  show their first values, the last value and their size. The pause button next to OUTPUT stops
+  evaluating while you type (useful with large data); press play to evaluate the text again. Any
+  edit in another pane evaluates the typed text first.
+
 All panes edit the same text. If you type something the other views cannot represent as a change, the
 text wins, and the views update from it.
 
@@ -52,5 +57,6 @@ open directly into the Text pane. The version appears on the Home page.
 
 Open Preferences (the gear in the title bar) for the theme (system, light, dark or honey, a warm tan palette; the theme applies to the ribbon, Home, Text, Nodes and Sheet panes), whether Home opens
 at startup, and what deleting a node with several variables does (ask, remove the node only, or remove
-its variables too). The angle mode is a project setting kept in the file itself; see
+its variables too), and how many cells a node draws per variable in the Nodes view (20 by default; the
+value itself is always complete). The angle mode is a project setting kept in the file itself; see
 [the language reference](language.md#angle-mode).

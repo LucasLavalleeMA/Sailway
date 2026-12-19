@@ -7,11 +7,14 @@ Every variable is a node with a name, an optional formula and its values. Wires 
 - Drag empty space to select several nodes (hold Shift or Ctrl to add to the selection), then move, delete or format them together. Pan with the hand button in the zoom controls (then plain drags move the canvas), the middle mouse button, Alt+drag or Space+drag, and scroll to zoom. Edge-hold while dragging a node pans the view.
 - Drag a node by its name to move it; drag the bottom-right corner to resize it. Data inside a node
   has its own resize handle that keeps or continues values like the sheet does.
-- Drag from an output notch to an input notch (either direction) to wire variables together. The
-  source must be defined above the destination.
+- Drag from an output notch to an input notch (either direction) to wire variables together. If the
+  source is defined below the destination, the definitions are reordered in the text (the source and
+  what it depends on move up) so it still works.
 - Drop nodes onto each other to combine their variables into one multi-variable node; use the arrow
   above a variable to separate it again. Dependencies are kept.
-- Large values (CSV columns longer than 20 lines) start collapsed; use the collapse toggle on any node.
+- A node draws at most 20 cells per variable (change this in Preferences) and notes the full size below,
+  so vectors with 100,000 values stay fast. Large values (CSV columns longer than 20 lines) start
+  collapsed; use the collapse toggle on any node.
 - Delete or Backspace removes the selected node. Deleting a node that holds several variables follows
   your preference (ask, node only, or node and variables). Variables other lines depend on can be
   deleted too; the dependents then report an error.
@@ -25,7 +28,8 @@ reproducible.
 
 Open the Graph pane or write `Graph(...)` in the text. The plot types are line, scatter, bar,
 histogram, box, area, heatmap, contour and surface. Plots can sit on the node canvas as graph nodes
-and in the Graph pane. On the sheet they snap to cells and scroll with the grid (`cell=` and `span=` in the Graph line).
+and in the Graph pane. Line and scatter series with more than 5,000 points draw with WebGL, and lines
+with more than 1,000 points leave out markers. On the sheet they snap to cells and scroll with the grid (`cell=` and `span=` in the Graph line).
 
 ### Plot settings
 

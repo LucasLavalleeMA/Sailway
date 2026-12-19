@@ -16,6 +16,9 @@
 - Linked data: link CSV or Excel columns as variables (`x.Source`, `x.SourceColumn`, `x.SourceSheet`), then Refresh or Relink from the File tab.
 - Solvers and numerical tools: `solve`, `fzero`, `fsolve`, `fminbnd`, `fminsearch`, `polyfit`, `polyval`, `polyder`, `polyint`, `roots`, `lsqcurvefit`, `rsquared`, `interp1`, `trapz`, `cumtrapz` and `integral`.
 - Export to Excel (.xlsx with formatting, graphs and the workspace text) and Print / PDF reports, from File > Export.
+- Pause button next to OUTPUT in the Text pane: stop evaluating while you type, press play to evaluate again.
+- Preference for how many cells a node draws per variable (default 20).
+- Wiring a variable to one defined later moves the definitions (and what they depend on) into dependency order.
 
 ### Fixed
 
@@ -27,6 +30,10 @@
 - Saving is no longer blocked by text left in an entry field.
 
 ### Changed
+
+- Large data: 100,000 point vectors now evaluate in about 0.1 s instead of seconds. The output column
+  summarises long arrays, nodes draw only the first cells, the sheet draws only the rows in view, and
+  big line graphs use WebGL without markers.
 
 - Visible keyboard focus rings, larger hit areas, higher-contrast hints and line numbers, 11px minimum text, and reduced-motion support.
 - Alt+arrow keys move the selected sheet variable block.

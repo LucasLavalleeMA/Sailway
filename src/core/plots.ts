@@ -53,6 +53,9 @@ export function isMatrixPlot(type: string): boolean {
   return ['heatmap', 'contour', 'surface'].includes(type);
 }
 
+/** Lines with more points than this draw without markers: thousands of markers merge into a thick band. */
+const DENSE_LINE = 1000;
+
 /** Build the same Plotly traces and axis behavior used by TinClay. */
 export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = false): { data: Record<string, unknown>[]; layout: Record<string, unknown> } {
   const s = plot.settings, matrix = isMatrixPlot(s.type);
@@ -110,7 +113,9 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     if (!categoryX) checkScale(horizontal ? values : xv, s.xScale, 'X');
     checkScale(horizontal ? xv : values, s.yScale, 'Y');
     if (s.type === 'bar') return { type: 'bar', x: horizontal ? values : xv, y: horizontal ? xv : values, name, marker: { color: entry.color }, opacity: s.opacity, ...(horizontal ? { orientation: 'h' } : {}) };
-    return { type: 'scatter', x: xv, y: values, name, mode: s.type === 'scatter' ? 'markers' : s.showMarkers ? 'lines+markers' : 'lines', marker, line: { color: entry.color, width: s.lineWidth, dash: s.lineDash, shape: s.lineShape }, opacity: s.opacity, ...(s.type === 'area' ? { fill: 'tozeroy' } : {}) };
+    // WebGL draws large series without stalling the page; SVG keeps area fills and spline shapes for small ones.
+    const webgl = values.length > 5000 && s.type !== 'area' && s.lineShape !== 'spline';
+    return { type: webgl ? 'scattergl' : 'scatter', x: xv, y: values, name, mode: s.type === 'scatter' ? 'markers' : s.showMarkers && values.length <= DENSE_LINE ? 'lines+markers' : 'lines', marker, line: { color: entry.color, width: s.lineWidth, dash: s.lineDash, shape: s.lineShape }, opacity: s.opacity, ...(s.type === 'area' ? { fill: 'tozeroy' } : {}) };
   });
   const range = (min: number | undefined, max: number | undefined, scale: string, reverse: boolean) => {
     if (min === undefined && max === undefined) return undefined;

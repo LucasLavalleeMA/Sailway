@@ -38,10 +38,11 @@ interface CellInfo { column: SheetColumn; kind: 'name' | 'data'; dr: number; ext
 interface MoveGhost { nodeId: string; col: number; row: number; valid: boolean; swapWith?: string; set: string[]; dc: number; dr: number; reason?: string }
 
 const MIN_ROWS = 40;
+/** Sheets with more rows than this draw only the rows around the viewport. */
+const VIRTUAL_ROWS = 300;
 const CELL_W = 96;
 const ROW_HEAD = 46;
 const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
-const key = (c: number, r: number) => `${c},${r}`;
 
 /**
  * Freeform spreadsheet: every variable is a block with its own spot on an unbounded grid. The name
@@ -70,19 +71,14 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   const created = useRef(false);
 
   const columns = sheetColumns(store.workspace.value);
-  const cells = new Map<string, CellInfo>();
+  // Cells are looked up per sheet column rather than stored one by one, so a 100,000 row variable
+  // costs nothing until its rows are drawn.
+  const byCol = new Map<number, SheetColumn[]>();
   let usedCols = 0, usedRows = 0;
   for (const column of columns) {
     usedCols = Math.max(usedCols, column.gridCol + 1);
-    const height = Math.max(1, column.rowCount);
-    cells.set(key(column.gridCol, column.gridRow), { column, kind: 'name', dr: -1 });
-    for (let dr = 0; dr < height; dr++) cells.set(key(column.gridCol, column.gridRow + 1 + dr), { column, kind: 'data', dr });
-    usedRows = Math.max(usedRows, column.gridRow + height + 2);
-  }
-  // The cell right under a literal block extends it when typed into.
-  for (const column of columns) {
-    const spot = key(column.gridCol, column.gridRow + 1 + Math.max(1, column.rowCount));
-    if (column.literal && !cells.has(spot)) cells.set(spot, { column, kind: 'data', dr: Math.max(1, column.rowCount), ext: true });
+    usedRows = Math.max(usedRows, column.gridRow + Math.max(1, column.rowCount) + 2);
+    byCol.set(column.gridCol, [...(byCol.get(column.gridCol) ?? []), column]);
   }
   // Graphs without a saved spot stack to the right of the variables.
   const plots = store.workspace.value.plots ?? [];
@@ -97,24 +93,71 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   for (const rect of graphRects.values()) { graphCols = Math.max(graphCols, rect.col + rect.cols); graphRows = Math.max(graphRows, rect.row + rect.rows); }
   const totalCols = Math.max(usedCols + 2, graphCols + 2, Math.ceil((viewWidth.value - ROW_HEAD) / CELL_W));
   const rowCount = Math.max(MIN_ROWS, usedRows + 12, graphRows + 4);
+  // Long sheets draw only the rows near the viewport (rows are a fixed height there); short ones draw every row.
+  const virtual = rowCount > VIRTUAL_ROWS;
+  const scroll = useSignal({ top: 0, height: 800 });
+  const rowHeight = useRef(25);
+  const firstRow = virtual ? Math.max(0, Math.min(rowCount - 1, Math.floor(scroll.value.top / rowHeight.current) - 30)) : 0;
+  const lastRow = virtual ? Math.min(rowCount, firstRow + Math.ceil(scroll.value.height / rowHeight.current) + 60) : rowCount;
+  const onSheetScroll = () => {
+    const wrap = wrapRef.current;
+    if (!wrap || !virtual) return;
+    const before = scroll.peek();
+    if (Math.abs(before.top - wrap.scrollTop) > rowHeight.current * 10 || before.height !== wrap.clientHeight) scroll.value = { top: wrap.scrollTop, height: wrap.clientHeight };
+  };
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || !virtual) return;
+    const line = wrap.querySelector('tbody > tr:not(.sheet-spacer)');
+    const measured = line?.getBoundingClientRect().height ?? 0;
+    const height = measured >= 10 && Math.abs(measured - rowHeight.current) > 0.5 ? measured : rowHeight.current;
+    if (height !== rowHeight.current || scroll.peek().height !== wrap.clientHeight) {
+      rowHeight.current = height;
+      scroll.value = { top: wrap.scrollTop, height: wrap.clientHeight };
+    }
+  });
   const geometry = useSignal<SheetGeometry | null>(null);
   const lastGeometry = useRef('');
   useLayoutEffect(() => {
     const wrap = wrapRef.current;
-    if (!wrap) return;
+    // Only graphs placed on the sheet need its cell edges.
+    if (!wrap || !plots.length) return;
     const box = wrap.getBoundingClientRect();
     const round = (value: number) => Math.round(value * 10) / 10;
     const letters = [...wrap.querySelectorAll('thead th.sheet-letter')].map((item) => item.getBoundingClientRect());
-    const lines = [...wrap.querySelectorAll('tbody > tr')].map((item) => item.getBoundingClientRect());
+    const lines = [...wrap.querySelectorAll('tbody > tr:not(.sheet-spacer)')].map((item) => item.getBoundingClientRect());
     if (!letters.length || !lines.length) return;
     const colEdges = [...letters.map((rect) => round(rect.left - box.left + wrap.scrollLeft)), round(letters[letters.length - 1].right - box.left + wrap.scrollLeft)];
-    const rowEdges = [...lines.map((rect) => round(rect.top - box.top + wrap.scrollTop)), round(lines[lines.length - 1].bottom - box.top + wrap.scrollTop)];
-    const signature = JSON.stringify([colEdges, rowEdges]);
+    let rowEdges: number[] = [];
+    let signature: string;
+    if (virtual) {
+      const origin = round(lines[0].top - box.top + wrap.scrollTop - firstRow * rowHeight.current);
+      signature = JSON.stringify([colEdges, origin, rowHeight.current, rowCount]);
+      if (signature !== lastGeometry.current) rowEdges = Array.from({ length: rowCount + 1 }, (_, r) => round(origin + r * rowHeight.current));
+    } else {
+      rowEdges = [...lines.map((rect) => round(rect.top - box.top + wrap.scrollTop)), round(lines[lines.length - 1].bottom - box.top + wrap.scrollTop)];
+      signature = JSON.stringify([colEdges, rowEdges]);
+    }
     if (signature === lastGeometry.current) return;
     lastGeometry.current = signature;
     geometry.value = { colEdges, rowEdges };
   });
-  const at = (c: number, r: number) => cells.get(key(c, r));
+  const at = (c: number, r: number): CellInfo | undefined => {
+    const list = byCol.get(c);
+    if (!list) return undefined;
+    let found: CellInfo | undefined;
+    for (const column of list) {
+      if (r === column.gridRow) found = { column, kind: 'name', dr: -1 };
+      else if (r > column.gridRow && r <= column.gridRow + Math.max(1, column.rowCount)) found = { column, kind: 'data', dr: r - column.gridRow - 1 };
+    }
+    if (found) return found;
+    // The cell right under a literal block extends it when typed into.
+    for (const column of list) {
+      const height = Math.max(1, column.rowCount);
+      if (column.literal && r === column.gridRow + 1 + height) return { column, kind: 'data', dr: height, ext: true };
+    }
+    return undefined;
+  };
 
   const current = sel.value;
   const active = { col: current.col, row: current.row };
@@ -155,7 +198,15 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   }, [selectedVar.value]);
 
   useEffect(() => {
-    wrapRef.current?.querySelector('.cell-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const wrap = wrapRef.current;
+    const cell = wrap?.querySelector('.cell-active');
+    if (!cell && wrap && virtual) {
+      // The active row is not drawn yet: scroll near it, then draw that part of the sheet.
+      wrap.scrollTop = Math.max(0, current.row * rowHeight.current - wrap.clientHeight / 2);
+      scroll.value = { top: wrap.scrollTop, height: wrap.clientHeight };
+      return;
+    }
+    cell?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [current.col, current.row, current.col2, current.row2]);
 
   const nodeColumns = (nodeId: string) => columns.filter((column) => column.nodeId === nodeId);
@@ -690,7 +741,11 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   while (at(hintCol, 0)) hintCol++;
 
   const rows = [];
-  for (let r = 0; r < rowCount; r++) {
+  const spacer = (rowsTall: number, id: string) => rowsTall > 0
+    ? <tr class="sheet-spacer" key={id} aria-hidden="true"><td colSpan={totalCols + 1} style={{ height: `${rowsTall * rowHeight.current}px`, padding: 0, border: 0 }} /></tr>
+    : null;
+  if (virtual) rows.push(spacer(firstRow, 'above'));
+  for (let r = firstRow; r < lastRow; r++) {
     const tds = [];
     for (let c = 0; c < totalCols; c++) {
       const info = at(c, r);
@@ -757,6 +812,8 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     rows.push(<tr key={r}><th class={`sheet-rowhead ${active.row >= top && active.row <= bottom && r >= top && r <= bottom ? 'head-active' : ''}`} onPointerDown={() => { setSel({ col: 0, row: r, col2: totalCols - 1, row2: r }); wrapRef.current?.focus(); }}>{r + 1}</th>{tds}</tr>);
   }
 
+  if (virtual) rows.push(spacer(rowCount - lastRow, 'below'));
+
   return (
     <div class="sheet-view">
       <div class="sheet-formula-bar">
@@ -800,6 +857,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         class="sheet-wrap"
         ref={wrapRef}
         tabIndex={0}
+        onScroll={onSheetScroll}
         onKeyDown={onKeyDown}
         onDragOver={(event) => { if (onCsv && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { const file = event.dataTransfer?.files?.[0]; if (onCsv && file && /\.csv$/i.test(file.name)) { event.preventDefault(); onCsv(file); } }}

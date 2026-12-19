@@ -1,17 +1,52 @@
 import type { CellModel } from './model';
 import { ArrayNode, evaluate, isArrayNode, isOperatorNode, parse } from 'mathjs';
 
+/** A value's plain array data without copying it (Math.js toArray() deep-clones the whole matrix). Do not mutate. */
+export function valueData(value: unknown): unknown {
+  if (typeof value === 'object' && value !== null && 'valueOf' in value && 'toArray' in value && typeof value.toArray === 'function') {
+    const data = (value as { valueOf(): unknown }).valueOf();
+    return Array.isArray(data) ? data : (value as { toArray(): unknown }).toArray();
+  }
+  return value;
+}
+
+/** Rows of a value: a scalar is 1x1, a vector a column. The rows may share the value's storage: do not mutate them. */
 export function valueRows(value: unknown): unknown[][] {
   if (typeof value === 'function') return [['function']];
-  const data = typeof value === 'object' && value !== null && 'toArray' in value
-    && typeof value.toArray === 'function' ? value.toArray() : value;
+  const data = valueData(value);
   if (!Array.isArray(data)) return [[data]];
   if (data.length === 0) return [];
   return Array.isArray(data[0]) ? data : data.map((item) => [item]);
 }
 
+/** Rows and columns of a value, without building its rows. */
+export function valueSize(value: unknown): { rows: number; cols: number } {
+  if (typeof value === 'function') return { rows: 1, cols: 1 };
+  const data = valueData(value);
+  if (!Array.isArray(data)) return { rows: 1, cols: 1 };
+  if (data.length === 0) return { rows: 0, cols: 0 };
+  return Array.isArray(data[0]) ? { rows: data.length, cols: Math.max(1, ...data.map((row) => (row as unknown[]).length)) } : { rows: data.length, cols: 1 };
+}
+
+let renderLimit = 20;
+
+/** The most value cells a node draws for one variable (a preference; default 20). */
+export function cellRenderLimit(): number { return renderLimit; }
+export function setCellRenderLimit(limit: number): void {
+  renderLimit = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 20;
+}
+
+/** The part of a value a node draws: whole columns first, then as many rows as fit the cell limit. */
+export function visibleShape(rows: number, cols: number, limit = renderLimit): { rows: number; cols: number; truncated: boolean } {
+  const shownCols = Math.min(cols, limit);
+  const shownRows = Math.min(rows, Math.max(1, Math.floor(limit / Math.max(1, shownCols))));
+  return { rows: shownRows, cols: shownCols, truncated: shownRows < rows || shownCols < cols };
+}
+
 export function cellRowHeight(cell: CellModel): number {
-  return Math.max(50, 30 + valueRows(cell.value).length * 24);
+  const size = valueSize(cell.value);
+  const shown = visibleShape(size.rows, size.cols);
+  return Math.max(50, 30 + shown.rows * 24 + (shown.truncated ? 24 : 0));
 }
 
 export function isLiteralCell(cell: CellModel): boolean {

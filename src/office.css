@@ -165,6 +165,10 @@
 .editor-mode-btn { border: 0; background: transparent; cursor: pointer; padding: 2px 4px; border-radius: 3px; }
 .editor-mode-btn:hover { background: #e8f3fc; color: #005fae; }
 .output-collapsed .line-outputs { display: none; }
+.editor-toolbar-actions { display: inline-flex; align-items: center; gap: 2px; }
+.run-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; color: #555; }
+.run-toggle.run-paused { background: #fff4ce; color: #8a5a00; }
+.outputs-paused .line-outputs { opacity: .55; }
 .output-collapsed .output-separator { margin-left: auto; }
 
 .pane-tab { display: flex; align-items: center; height: 25px; border-bottom: 2px solid transparent; color: var(--chrome-muted); cursor: grab; user-select: none; }
@@ -191,6 +195,8 @@
 /* Node values: cells stretch to fill the node, so no dead width is reserved. */
 .cell-content { overflow-x: visible; }
 .value-wrap { position: relative; width: 100%; }
+.value-more { padding: 3px 6px; font-size: 11px; color: #777; font-style: italic; white-space: nowrap; }
+.pref-number { width: 72px; margin: 0 6px; }
 .value-grid { min-width: 100%; }
 .value-grid-row span, .value-grid-row input { flex: 1 0 62px; width: auto; box-sizing: border-box; min-width: 62px; }
 .value-grid-row { width: 100%; }
