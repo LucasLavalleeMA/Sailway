@@ -114,7 +114,16 @@ interface PanState {
   pointerX: number;
   pointerY: number;
   start: Viewport;
+  /** Recent pointer positions, for the throw velocity when the drag ends. */
+  samples: Array<{ x: number; y: number; t: number }>;
+  /** A plain left-button pan in pan mode: a click without a drag clears the selection. */
+  clickClears: boolean;
 }
+
+/** Throw speed (px per ms) below which a released pan stops instead of gliding. */
+const THROW_MIN_SPEED = 0.15;
+/** How fast a thrown canvas slows down: the time constant of the exponential decay, in ms. */
+const THROW_DECAY_MS = 325;
 
 interface ResizeState {
   nodeId: string;
@@ -551,7 +560,11 @@ function App() {
   const dragPane = useRef<PaneId | null>(null);
   const dropPane = useSignal<PaneId | null>(null);
   const panning = useSignal(false);
-  const panTool = useSignal(false);
+  // Plain drags on empty canvas pan by default; the hand button switches them to box selection.
+  const panTool = useSignal(localStorage.getItem('sailway:pan-tool') !== '0');
+  const setPanTool = (on: boolean) => { panTool.value = on; localStorage.setItem('sailway:pan-tool', on ? '1' : '0'); };
+  const glide = useRef<number | null>(null);
+  const stopGlide = () => { if (glide.current !== null) { cancelAnimationFrame(glide.current); glide.current = null; } };
   /** Nodes picked with the selection rectangle (or Shift/Ctrl+click): ids of their variables. */
   const picked = useSignal<string[]>([]);
   const marquee = useSignal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -1069,6 +1082,9 @@ function App() {
       }
       const currentPan = panState.current;
       if (currentPan) {
+        const now = performance.now();
+        currentPan.samples.push({ x: event.clientX, y: event.clientY, t: now });
+        while (currentPan.samples.length > 2 && now - currentPan.samples[0].t > 100) currentPan.samples.shift();
         viewport.value = {
           ...currentPan.start,
           x: currentPan.start.x + event.clientX - currentPan.pointerX,
@@ -1176,6 +1192,31 @@ function App() {
       const endedPan = panState.current;
       if (endedPan) {
         panning.value = false;
+        const moved = Math.hypot(event.clientX - endedPan.pointerX, event.clientY - endedPan.pointerY);
+        if (moved < 4 && endedPan.clickClears) { selectedVar.value = null; picked.value = []; store.selectPlot(null); }
+        // Throw: keep gliding at the release velocity and slow down smoothly.
+        const now = performance.now();
+        const recent = endedPan.samples.filter((sample) => now - sample.t <= 100);
+        const first = recent[0], last = recent[recent.length - 1];
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (first && last && last.t - first.t > 0 && now - last.t < 60 && !reduced) {
+          let vx = (last.x - first.x) / (last.t - first.t), vy = (last.y - first.y) / (last.t - first.t);
+          if (Math.hypot(vx, vy) > THROW_MIN_SPEED) {
+            stopGlide();
+            let previous = now;
+            const step = (time: number) => {
+              const dt = Math.min(48, time - previous);
+              previous = time;
+              const decay = Math.exp(-dt / THROW_DECAY_MS);
+              // Distance covered this frame under exponential decay of the velocity.
+              const distance = THROW_DECAY_MS * (1 - decay);
+              viewport.value = { ...viewport.value, x: viewport.value.x + vx * distance, y: viewport.value.y + vy * distance };
+              vx *= decay; vy *= decay;
+              glide.current = Math.hypot(vx, vy) > 0.02 ? requestAnimationFrame(step) : null;
+            };
+            glide.current = requestAnimationFrame(step);
+          }
+        }
       }
       edge = null;
       panState.current = null;
@@ -1214,6 +1255,7 @@ function App() {
 
   const startDrag = (node: GraphNode, element: HTMLElement, event: PointerEvent) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button:not(.editable-name)')) return;
+    stopGlide();
     event.preventDefault();
     const ownIds = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
     const together = picked.value.length > 1 && ownIds.some((id) => picked.value.includes(id));
@@ -1237,10 +1279,15 @@ function App() {
     };
   };
 
-  /** Drag on empty canvas selects nodes; the middle button, Alt or Space with a drag pans instead. */
+  /**
+   * Drag on empty canvas pans (and can be thrown); Shift or Ctrl with a drag selects nodes. With the
+   * pan tool off, plain drags select and the middle button, Alt or Space with a drag pan.
+   */
   const startPan = (event: PointerEvent) => {
+    stopGlide();
     if ((event.target as HTMLElement).closest('.node-card, button, textarea, .toolbar, .canvas-toolbar, .sail-graph-view, .sail-graph-panel')) return;
-    const pan = event.button === 1 || (event.button === 0 && (panTool.value || spaceHeld.current || event.altKey));
+    const selecting = event.shiftKey || event.ctrlKey || event.metaKey;
+    const pan = event.button === 1 || (event.button === 0 && ((panTool.value && !selecting) || spaceHeld.current || event.altKey));
     if (event.button === 0 && !pan) {
       marqueeState.current = { x: event.clientX, y: event.clientY, add: event.shiftKey || event.ctrlKey || event.metaKey };
       marquee.value = { x1: event.clientX, y1: event.clientY, x2: event.clientX, y2: event.clientY };
@@ -1252,6 +1299,8 @@ function App() {
       pointerX: event.clientX,
       pointerY: event.clientY,
       start: { ...viewport.value },
+      samples: [{ x: event.clientX, y: event.clientY, t: performance.now() }],
+      clickClears: event.button === 0 && panTool.value && !spaceHeld.current && !event.altKey,
     };
     panning.value = true;
   };
@@ -1272,6 +1321,7 @@ function App() {
 
   const zoomAt = (event: WheelEvent) => {
     if (!stageRef.current) return;
+    stopGlide();
     event.preventDefault();
     const rect = stageRef.current.getBoundingClientRect();
     const pointerX = event.clientX - rect.left;
@@ -2049,7 +2099,7 @@ function App() {
             <span>{Math.round(viewport.value.scale * 100)}%</span>
             <button title="Zoom in" onClick={() => { viewport.value = { ...viewport.value, scale: Math.min(1.7, viewport.value.scale + 0.1) }; }}>＋</button>
             <span class="toolbar-separator" />
-            <button class={panTool.value ? 'active' : ''} aria-pressed={panTool.value} title={panTool.value ? 'Pan tool on: drag the canvas to move it. Click to go back to selecting.' : 'Pan tool: drag the canvas to move it (also middle mouse, Alt+drag or Space+drag)'} aria-label="Pan tool" onClick={() => { panTool.value = !panTool.value; }}><Icon name="hand" size={16} /></button>
+            <button class={panTool.value ? 'active' : ''} aria-pressed={panTool.value} title={panTool.value ? 'Pan (default): drag the canvas to move it, flick to throw it; Shift or Ctrl+drag selects. Click to make plain drags select instead.' : 'Pan tool off: plain drags select nodes. Click to make drags pan (middle mouse, Alt+drag or Space+drag always pan).'} aria-label="Pan tool" onClick={() => setPanTool(!panTool.value)}><Icon name="hand" size={16} /></button>
             <span class="toolbar-separator" />
             <button title="Reset canvas view to the origin" aria-label="Reset to origin" onClick={() => { viewport.value = initialViewport; }}>⌂</button>
             <button title="Zoom to fit all nodes and graphs" aria-label="Zoom to fit" onClick={fitView}><Icon name="fit" size={16} /></button>

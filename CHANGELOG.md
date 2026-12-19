@@ -18,6 +18,7 @@
 - Export to Excel (.xlsx with formatting, graphs and the workspace text) and Print / PDF reports, from File > Export.
 - Pause button next to OUTPUT in the Text pane: stop evaluating while you type, press play to evaluate again.
 - Preference for how many cells a node draws per variable (default 20).
+- Node view pans by default when you drag empty canvas, with momentum: flick to throw the canvas. Shift or Ctrl+drag selects; the hand button switches plain drags back to selecting.
 - Wiring a variable to one defined later moves the definitions (and what they depend on) into dependency order.
 
 ### Fixed
