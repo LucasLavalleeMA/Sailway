@@ -545,6 +545,7 @@ function App() {
   const dragPane = useRef<PaneId | null>(null);
   const dropPane = useSignal<PaneId | null>(null);
   const panning = useSignal(false);
+  const panTool = useSignal(false);
   /** Nodes picked with the selection rectangle (or Shift/Ctrl+click): ids of their variables. */
   const picked = useSignal<string[]>([]);
   const marquee = useSignal<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -1226,7 +1227,7 @@ function App() {
   /** Drag on empty canvas selects nodes; the middle button, Alt or Space with a drag pans instead. */
   const startPan = (event: PointerEvent) => {
     if ((event.target as HTMLElement).closest('.node-card, button, textarea, .toolbar, .canvas-toolbar, .sail-graph-view, .sail-graph-panel')) return;
-    const pan = event.button === 1 || (event.button === 0 && (spaceHeld.current || event.altKey));
+    const pan = event.button === 1 || (event.button === 0 && (panTool.value || spaceHeld.current || event.altKey));
     if (event.button === 0 && !pan) {
       marqueeState.current = { x: event.clientX, y: event.clientY, add: event.shiftKey || event.ctrlKey || event.metaKey };
       marquee.value = { x1: event.clientX, y1: event.clientY, x2: event.clientX, y2: event.clientY };
@@ -1857,7 +1858,7 @@ function App() {
         style={{ '--output-width': `${outputWidth.value}px` }}
       >
         <section
-          class={`canvas-stage ${paneProps('nodes').hiddenClass} ${panning.value ? 'panning' : ''} ${marquee.value ? 'marqueeing' : ''}`}
+          class={`canvas-stage ${paneProps('nodes').hiddenClass} ${panning.value ? 'panning' : ''} ${panTool.value ? 'pan-tool' : ''} ${marquee.value ? 'marqueeing' : ''}`}
           style={paneProps('nodes').style}
           ref={stageRef}
           onPointerDown={startPan}
@@ -2035,7 +2036,10 @@ function App() {
             <span>{Math.round(viewport.value.scale * 100)}%</span>
             <button title="Zoom in" onClick={() => { viewport.value = { ...viewport.value, scale: Math.min(1.7, viewport.value.scale + 0.1) }; }}>＋</button>
             <span class="toolbar-separator" />
-            <button title="Reset canvas view" onClick={() => { viewport.value = initialViewport; }}>⌂</button>
+            <button class={panTool.value ? 'active' : ''} aria-pressed={panTool.value} title={panTool.value ? 'Pan tool on: drag the canvas to move it. Click to go back to selecting.' : 'Pan tool: drag the canvas to move it (also middle mouse, Alt+drag or Space+drag)'} aria-label="Pan tool" onClick={() => { panTool.value = !panTool.value; }}><Icon name="hand" size={16} /></button>
+            <span class="toolbar-separator" />
+            <button title="Reset canvas view to the origin" aria-label="Reset to origin" onClick={() => { viewport.value = initialViewport; }}>⌂</button>
+            <button title="Zoom to fit all nodes and graphs" aria-label="Zoom to fit" onClick={fitView}><Icon name="fit" size={16} /></button>
           </div>
           {snapPreview.value && store.parseError.value === null && <div class="snap-hint">Release to merge grids</div>}
           {!isVisible('text') && (operationError.value || store.parseError.value) && (
@@ -2181,7 +2185,7 @@ ColumnWidth(3, 140)`}</code></pre>
               <ul>
                 <li>Use New, Open (Ctrl/Cmd+O), and Save (Ctrl/Cmd+S) for local workspaces. Unsaved changes prompt before replacing or closing a workspace.</li>
                 <li>Undo and Redo also work with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Ctrl/Cmd+C copies selected text.</li>
-                <li>Drag empty space to select several nodes (Shift or Ctrl adds). Pan with the middle mouse button, Alt+drag or Space+drag; use the wheel or bottom controls to zoom.</li>
+                <li>Drag empty space to select several nodes (Shift or Ctrl adds). Pan with the hand tool in the zoom controls, the middle mouse button, Alt+drag or Space+drag; use the wheel or bottom controls to zoom.</li>
                 <li>Drag a node header to move it, or use its lower-right corner to resize it. Drop nodes together to combine their variables; use ↗ above a variable to separate it.</li>
                 <li>Drag between an input and output notch in either direction. Reconnecting an input replaces that symbol in its formula; the new source must be defined first.</li>
                 <li>Colored notches identify input and output positions. Internal dependencies remain connected without visible wires.</li>

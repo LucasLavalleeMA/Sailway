@@ -121,8 +121,11 @@
 .cell-editor.right { text-align: right; }
 
 /* Node view */
-.canvas-stage { cursor: grab; }
+.canvas-stage { cursor: default; }
+.canvas-stage.pan-tool { cursor: grab; }
 .canvas-stage.panning { cursor: grabbing; }
+.canvas-toolbar button.active { background: #cce4f7; color: #005fae; }
+:is(.theme-dark, .theme-honey) .canvas-toolbar button.active { background: var(--t-surface2); color: var(--t-text); box-shadow: inset 0 0 0 1px var(--t-line); }
 .node-card, .node-card .node-header { cursor: default; }
 .node-header { cursor: grab !important; }
 .node-header:active { cursor: grabbing !important; }
