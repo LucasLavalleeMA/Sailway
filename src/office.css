@@ -607,3 +607,8 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 .node-card .node-columns { flex: 1 1 auto; }
 .node-card .node-column { background: var(--t-cell, #fff); display: flex; flex-direction: column; }
 :is(.theme-dark, .theme-honey) .node-card .node-column { background: var(--t-cell); }
+
+/* Port gutters on the sides of a node follow the theme. */
+:is(.theme-dark, .theme-honey) .node-card::before, :is(.theme-dark, .theme-honey) .node-card::after { background: var(--t-surface); }
+:is(.theme-dark, .theme-honey) .node-card::before { border-right-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .node-card::after { border-left-color: var(--t-line); }
