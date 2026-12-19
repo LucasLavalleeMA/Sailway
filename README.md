@@ -54,23 +54,33 @@ browsers download a copy instead.
 
 ## Frequently asked questions
 
-**What is Sailway?** A free, MIT-licensed workspace for calculations and data. Instead of clicking
+### What is Sailway?
+
+A free, MIT-licensed workspace for calculations and data. Instead of clicking
 cells or wiring boxes, you write variables in a short MATLAB-style script and Sailway shows the same
 model as a spreadsheet, a node graph and plots at once.
 
-**Is it an alternative to MATLAB, Excel or Desmos?** It covers the everyday part of each: vectors and
+### Is it an alternative to MATLAB, Excel or Desmos?
+
+It covers the everyday part of each: vectors and
 matrices with Math.js, spreadsheet functions and formatting, and live plots. It does not replace
 toolboxes or Simulink.
 
-**Can it handle large data?** Yes. A 100,000 point vector evaluates in about 0.1 seconds per edit. Nodes
+### Can it handle large data?
+
+Yes. A 100,000 point vector evaluates in about 0.1 seconds per edit. Nodes
 draw only the first cells (20 by default, adjustable in Preferences), the sheet draws only the rows in
 view, and big line graphs use WebGL. A pause button next to the output column stops evaluating while you
 type.
 
-**Does it need an account or an internet connection?** No. Everything runs locally; files are plain
+### Does it need an account or an internet connection?
+
+No. Everything runs locally; files are plain
 `.sail` text you can keep in Git.
 
-**Which platforms does it run on?** Any modern browser (Chrome or Edge can save back to a chosen file)
+### Which platforms does it run on?
+
+Any modern browser (Chrome or Edge can save back to a chosen file)
 and Windows 10 or 11 x64 as a desktop app.
 
 ## Documentation
