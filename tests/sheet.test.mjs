@@ -484,3 +484,42 @@ test('temporary workspaces: only unsaved work is listed and numbered', () => {
   sessions.writeRecord('s-b', patch('x = 1\n', 'x = 1\n', true, 'a.sail'), stores);
   assert.deepEqual(sessions.listTemporary(stores).map((r) => r.id), ['s-c']);
 });
+
+test('quantities are typed values, even beside a variable with the unit name', () => {
+  assert.equal(sheet.entrySource('3m/s'), '3 m / s');
+  assert.equal(sheet.entrySource('3kg'), '3 kg');
+  assert.equal(sheet.entrySource('"3m/s"'), '"3m/s"');
+  assert.equal(sheet.entrySource('trial 1'), '"trial 1"');
+  const s = store('m = 3 kg\nv = [15 m/s, 14 m/s]\nKE = 0.5 * m * v.^2\nd = 1/2 m v^2\n');
+  assert.equal(s.parseError.value, null);
+  assert.equal(s.lineOutputs.value[2].text, '[337.5 J, 294 J]');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  assert.equal(cols[1].literal, true);
+  assert.equal([...sheet.writeBlock([cols[1]], 0, 2, [['14.5m/s']]).values()][0], '[15 m / s,14 m / s,14.5 m / s]');
+  // A letter glued to a number still multiplies the variable.
+  const glued = store('t = 5\ny = 2t\n');
+  assert.equal(glued.lineOutputs.value[1].text, '10');
+});
+
+test('renaming a variable leaves units of the same letter alone', () => {
+  const s = store('v = 3 m / s\nm = 3 kg\np = m * v\n');
+  s.setVariableName('calc-m', 'mass');
+  assert.equal(s.text.value, 'v = 3 m / s\nmass = 3 kg\np = mass * v\n');
+});
+
+test('display names and their symbols', () => {
+  assert.equal(sheet.symbolFromLabel('Kinetic Energy (J)', new Set()), 'KE');
+  assert.equal(sheet.symbolFromLabel('Kinetic Energy', new Set(['KE'])), 'ans');
+  const s = store('KE = 3\n');
+  s.setVariableLabel('calc-KE', 'Kinetic Energy (J)');
+  assert.match(s.text.value, /KE\.name = "Kinetic Energy \(J\)"/);
+  assert.equal(sheet.sheetColumns(s.workspace.value)[0].label, 'Kinetic Energy (J)');
+  s.setVariableLabel('calc-KE', '');
+  assert.equal(sheet.sheetColumns(s.workspace.value)[0].label, 'KE');
+});
+
+test('pasted blocks with a header row are recognised', () => {
+  assert.equal(sheet.hasHeaderRow([['Time (s)', 'Speed'], ['1', '3m/s']]), true);
+  assert.equal(sheet.hasHeaderRow([['1', '2'], ['3', '4']]), false);
+  assert.equal(sheet.hasHeaderRow([['alice'], ['bob']]), false);
+});

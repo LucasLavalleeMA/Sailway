@@ -9,6 +9,10 @@
 - Scratchpad (desktop): a compact window with tabs, text and output, opened from its own Start menu
   and desktop shortcut or with `sailway.exe --scratchpad`.
 - Sheet and Nodes ribbon tabs for the settings that apply to one view.
+- Units: `3 m/s`, `m = 3kg` and arithmetic on quantities, in the sheet, nodes and text.
+- Variable names separate from symbols in the sheet: words typed in an empty cell name the variable,
+  and the ribbon has a Name box next to Symbol.
+- Pasting a table with a header row names the new variables.
 
 ### Changed
 
@@ -18,6 +22,10 @@
 
 ### Fixed
 
+- Typing a new name in the box beside the formula bar renames the variable instead of jumping to the
+  last column.
+- A selected value shows only itself in the formula bar, and the resize arrow is visible again.
+- Clicking the node canvas saves the value being edited.
 - The file you were editing is remembered after the app closes, so Save writes back to it.
 - Turning off "open on the Home page" now works.
 - Blank workspaces and untouched templates no longer ask you to save changes.

@@ -59,6 +59,14 @@ area = integral("exp(-x^2)", -Infinity, Infinity)
 Everything is deterministic: the same text always gives the same numbers. Problems such as no sign
 change, a singular matrix or a fit that does not converge are reported as errors on that variable.
 
+## Units
+
+A number followed by a unit is a quantity: `3 m/s`, `3kg`, `9.81 m/s^2`, `25 degC`. Arithmetic carries
+the units (`0.5 * 3 kg * (15 m/s)^2` is `337.5 J`), and `v to km/h` converts.
+
+A variable may share a unit's name. Then `2t` (one letter glued to the number) and `0.5 m v^2` mean the
+variable, while `3 m` and `3m/s` mean the unit. Write `2 * m` when you mean the variable.
+
 ## Angle mode
 
 Trigonometry uses radians unless the file says otherwise. A line at the top of the file switches the

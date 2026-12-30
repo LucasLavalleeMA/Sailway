@@ -1,9 +1,9 @@
-import { evaluate as mathEvaluate } from 'mathjs';
 import dagre from '@dagrejs/dagre';
 import type { CellModel, GraphNode, Workspace } from './model';
 import { validateWorkspace } from './parser';
 import { DEGREE_FUNCTIONS } from './angles';
 import { SPREADSHEET_SCOPE } from './spreadsheetFunctions';
+import { evaluateWithUnits } from './units';
 
 const functionScope = (degrees: boolean): Record<string, unknown> => ({ ...SPREADSHEET_SCOPE, ...(degrees ? DEGREE_FUNCTIONS : {}) });
 
@@ -22,7 +22,7 @@ function cellScope(cells: CellModel[]): Record<string, unknown> {
   return scope;
 }
 
-function evaluateCell(cell: CellModel, scope: Record<string, unknown>): CellModel {
+function evaluateCell(cell: CellModel, scope: Record<string, unknown>, variables: string[]): CellModel {
   const result: CellModel = { ...cell };
   delete result.error;
   if (result.validationError) {
@@ -37,7 +37,7 @@ function evaluateCell(cell: CellModel, scope: Record<string, unknown>): CellMode
     return result;
   }
   try {
-    result.value = mathEvaluate(result.formula, scope);
+    result.value = evaluateWithUnits(result.formula, scope, variables);
     delete result.error;
   } catch (error) {
     delete result.value;
@@ -58,13 +58,14 @@ function nodeWithValues(node: GraphNode, incomingByCell: Map<string, CellModel>)
     return { ...input, value: sourceCell.value, error: undefined };
   });
   const availableCells = [...inputs, ...node.outputs];
+  const variables = node.inputs.filter((input) => input.id !== 'arg-self').map((input) => input.name);
   const base = functionScope(node.angleMode === 'degrees');
   const scope = Object.assign(base, cellScope(availableCells));
 
   const evaluatedInputs = inputs.map((input) => {
     // A connected input reflects its source; only unconnected inputs evaluate a local formula.
     if (incomingByCell.has(input.id)) return input;
-    const evaluated = evaluateCell(input, scope);
+    const evaluated = evaluateCell(input, scope, variables);
     if (evaluated.value !== undefined) {
       scope[evaluated.name] = evaluated.value;
       scope[evaluated.id] = evaluated.value;
@@ -73,7 +74,7 @@ function nodeWithValues(node: GraphNode, incomingByCell: Map<string, CellModel>)
   });
   const outputScope = Object.assign(functionScope(node.angleMode === 'degrees'), cellScope([...evaluatedInputs, ...node.outputs])) as Record<string, unknown>;
   const outputs = node.outputs.map((output) => {
-    const evaluated = evaluateCell(output, outputScope);
+    const evaluated = evaluateCell(output, outputScope, variables);
     if (evaluated.value !== undefined) {
       outputScope[evaluated.name] = evaluated.value;
       outputScope[evaluated.id] = evaluated.value;

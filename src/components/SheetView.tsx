@@ -8,9 +8,10 @@ import { cellFormatStyle, cellKey, formatSelection, formatTableSelection, moveCe
 import type { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
 import {
-  clearBlock, columnIndexFromLetters, columnLetter, entryFormula, formatNumber, formatStyle, isFormulaEntry,
-  parseClipboard, parseEntry, rawValue, sanitizeName, sheetColumns, writeBlock, type SheetColumn,
+  cellText, clearBlock, columnIndexFromLetters, columnLetter, entryFormula, entrySource, formatNumber, formatStyle, hasHeaderRow,
+  isFormulaEntry, isValueText, parseClipboard, sanitizeName, sheetColumns, symbolFromLabel, writeBlock, type SheetColumn,
 } from '../core/sheet';
+import { isUnit } from 'mathjs';
 
 export interface Selection { col: number; row: number; col2: number; row2: number }
 
@@ -43,6 +44,9 @@ const VIRTUAL_ROWS = 300;
 const CELL_W = 96;
 const ROW_HEAD = 46;
 const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
+const ASSIGNMENT = /^([A-Za-z][A-Za-z0-9_]*)\s*=(?!=)\s*([\s\S]+)$/;
+/** Text typed in quotes, which is always a string value. */
+const QUOTED = /^"[\s\S]*"$/;
 
 /**
  * Freeform spreadsheet: every variable is a block with its own spot on an unbounded grid. The name
@@ -69,6 +73,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const cancelled = useRef(false);
   const created = useRef(false);
+  const boxTarget = useRef<{ nodeId?: string; shown: string; col: number; row: number }>({ shown: '', col: 0, row: 0 });
 
   const columns = sheetColumns(store.workspace.value);
   // Cells are looked up per sheet column rather than stored one by one, so a 100,000 row variable
@@ -238,48 +243,60 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   const createAt = (c: number, r: number, text: string) => {
     if (!text) return;
     const used = usedNames();
-    let name: string, definition: string, headerRow = r, selectRow = r;
-    if (isFormulaEntry(text)) {
+    const assignment = ASSIGNMENT.exec(text);
+    let name: string, headerRow = r, named = false;
+    const definitions: string[] = [];
+    if (assignment) {
+      // `m = 3kg` names the variable and gives it its value in one go.
+      name = assignment[1];
+      if (used.has(name)) throw new Error(`"${name}" is already a variable`);
+      const value = assignment[2].trim();
+      definitions.push(`${name} = ${isValueText(value) || QUOTED.test(value) ? entrySource(value) : entryFormula(value)}`);
+    } else if (isFormulaEntry(text)) {
       name = sanitizeName('v', used, 'v');
-      definition = `${name} = ${entryFormula(text)}`;
+      definitions.push(`${name} = ${entryFormula(text)}`);
+    } else if (isValueText(text) || QUOTED.test(text)) {
+      name = sanitizeName('v', used, 'v');
+      headerRow = Math.max(0, r - 1);
+      const items = r - headerRow > 1 ? ['0', entrySource(text)] : [entrySource(text)];
+      definitions.push(`${name} = ${items.length === 1 ? items[0] : `[${items.join(',')}]`}`);
     } else if (IDENT.test(text)) {
       if (used.has(text)) throw new Error(`"${text}" is already a variable`);
       name = text;
-      definition = `${name} = 0`;
+      named = true;
+      definitions.push(`${name} = 0`);
     } else {
-      name = sanitizeName('v', used, 'v');
-      headerRow = Math.max(0, r - 1);
-      const dr = r - headerRow - 1 < 0 ? 0 : r - headerRow - 1;
-      const items = Array(dr + 1).fill(0);
-      items[dr] = parseEntry(text);
-      definition = `${name} = ${JSON.stringify(dr === 0 ? items[0] : items)}`;
-      selectRow = headerRow + 1 + dr;
+      // Any other words are the variable's name; its symbol comes from their initials.
+      name = symbolFromLabel(text, used);
+      named = true;
+      definitions.push(`${name} = 0`, `${name}.name = ${JSON.stringify(text)}`);
     }
-    store.transaction(() => { createVariables([definition]); pinTo(name, c, headerRow); });
+    store.transaction(() => { createVariables(definitions); pinTo(name, c, headerRow); });
     // A name leaves the value cell ready to type into; a value leaves the name cell ready.
-    const nextRow = IDENT.test(text) && !isFormulaEntry(text) ? headerRow + 1 : headerRow;
-    void selectRow;
+    const nextRow = named ? headerRow + 1 : headerRow;
     sel.value = { col: c, row: nextRow, col2: c, row2: nextRow };
     created.current = true;
   };
+
+  /** Whether text typed right under a variable adds to it rather than starting a new variable there. */
+  const appends = (column: SheetColumn, text: string) => !isFormulaEntry(text) && !ASSIGNMENT.test(text)
+    && (isValueText(text) || QUOTED.test(text) || (text !== '' && column.values.length > 0 && column.values.every((value) => typeof value === 'string')));
 
   const commit = (c: number, r: number, raw: string) => {
     try {
       const info = at(c, r);
       const text = raw.trim();
-      if (!info || (info.ext && IDENT.test(text) && !isFormulaEntry(text))) { createAt(c, r, text); return; }
+      if (!info || (info.ext && !appends(info.column, text))) { createAt(c, r, text); return; }
       const { column } = info;
       if (info.kind === 'name') {
         if (!text) return;
         if (isFormulaEntry(text)) applyFormulas(new Map([[column.nodeId, entryFormula(text)]]));
-        else if (text !== column.name) {
-          if (!IDENT.test(text)) throw new Error('A variable name starts with a letter and uses letters, digits and _');
-          store.setVariableName(column.nodeId, text);
-        }
+        else if (text !== column.label) store.setVariableLabel(column.nodeId, text);
         return;
       }
       const own = nodeColumns(column.nodeId);
       if (!text) { applyFormulas(clearBlock(own, column.sub, column.sub, info.dr, info.dr)); return; }
+      if (!info.ext && text === cellText(column, info.dr)) return;
       if (isFormulaEntry(text) || !column.literal) {
         if (!isFormulaEntry(text) && !column.literal) {
           throw new Error(`"${column.name}" is computed. Type = followed by a formula to replace it, or edit its formula.`);
@@ -312,15 +329,15 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
 
   const beginEdit = (col: number, row: number, text?: string) => {
     const info = at(col, row);
-    const base = !info ? '' : info.kind === 'name' ? info.column.name : info.ext ? '' : rawValue(info.column.values[info.dr]);
+    const base = !info ? '' : info.kind === 'name' ? info.column.label : info.ext ? '' : cellText(info.column, info.dr);
     editing.value = { col, row, text: text ?? base, typed: text !== undefined };
   };
 
   const cellRaw = (c: number, r: number): string => {
     const info = at(c, r);
     if (!info) return '';
-    if (info.kind === 'name') return info.column.sub === 0 ? info.column.name : '';
-    return info.ext ? '' : rawValue(info.column.values[info.dr]);
+    if (info.kind === 'name') return info.column.sub === 0 ? info.column.label : '';
+    return info.ext ? '' : cellText(info.column, info.dr);
   };
 
   const selectionTsv = () => {
@@ -368,20 +385,33 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
       const block = parseClipboard(text);
       const width = Math.max(...block.map((row) => row.length));
       const r0 = top, c0 = left;
+      const header = hasHeaderRow(block);
       const writes = new Map<string, { sub: number; dr: number; text: string }[]>();
-      const creates: Array<{ col: number; items: Array<number | string> }> = [];
+      const creates: Array<{ col: number; label: string; items: string[] }> = [];
+      const renames: Array<{ nodeId: string; label: string }> = [];
       for (let j = 0; j < width; j++) {
         const c = c0 + j;
-        if (!at(c, r0)) {
-          // Empty target: the pasted column becomes a new variable whose data starts on the pasted row.
-          creates.push({ col: c, items: block.map((row) => parseEntry(row[j] ?? '')) });
+        const first = at(c, r0);
+        if (!first) {
+          // Empty target: the pasted column becomes a new variable, named by the header row if there is one.
+          const items = (header ? block.slice(1) : block).map((row) => row[j] ?? '');
+          while (items.length > 1 && !items[items.length - 1].trim()) items.pop();
+          creates.push({ col: c, label: header ? (block[0][j] ?? '').trim() : '', items });
           continue;
         }
-        for (let i = 0; i < block.length; i++) {
-          const info = at(c, r0 + i);
-          const cellText = block[i][j];
-          if (!info || info.kind !== 'data' || cellText === undefined || cellText === '') continue;
-          writes.set(info.column.nodeId, [...(writes.get(info.column.nodeId) ?? []), { sub: info.column.sub, dr: info.dr, text: cellText }]);
+        const onName = first.kind === 'name';
+        if (header && onName && first.column.sub === 0 && block[0][j]?.trim()) renames.push({ nodeId: first.column.nodeId, label: block[0][j].trim() });
+        // The row on a name cell is never data, and neither is a header row.
+        const data = block.slice(header || onName ? 1 : 0).map((row) => row[j] ?? '');
+        const start = onName ? r0 + 1 : r0;
+        const base = at(c, start);
+        if (!base || base.kind !== 'data' || base.column.nodeId !== first.column.nodeId) continue;
+        for (let i = 0; i < data.length; i++) {
+          // Rows past the end extend the variable, up to the next variable below it.
+          const below = at(c, start + i);
+          if (below && below.column.nodeId !== base.column.nodeId) break;
+          if (data[i] === '') continue;
+          writes.set(base.column.nodeId, [...(writes.get(base.column.nodeId) ?? []), { sub: base.column.sub, dr: base.dr + i, text: data[i] }]);
         }
       }
       store.transaction(() => {
@@ -397,13 +427,18 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         if (formulas.size) applyFormulas(formulas);
         for (const create of creates) {
           const used = usedNames();
-          const name = sanitizeName('v', used, 'v');
-          const headerRow = Math.max(0, r0 - 1);
-          const lead = Math.max(0, r0 - headerRow - 1);
-          const items = [...Array(lead).fill(0), ...create.items];
-          createVariables([`${name} = ${JSON.stringify(items.length === 1 ? items[0] : items)}`]);
+          const plain = IDENT.test(create.label) && !used.has(create.label);
+          const name = !create.label ? sanitizeName('v', used, 'v') : plain ? create.label : symbolFromLabel(create.label, used);
+          const headerRow = header ? r0 : Math.max(0, r0 - 1);
+          const lead = header ? 0 : Math.max(0, r0 - headerRow - 1);
+          const items = [...Array<string>(lead).fill('0'), ...create.items.map(entrySource)];
+          createVariables([
+            `${name} = ${items.length === 1 ? items[0] : `[${items.join(',')}]`}`,
+            ...(create.label && name !== create.label ? [`${name}.name = ${JSON.stringify(create.label)}`] : []),
+          ]);
           pinTo(name, create.col, headerRow);
         }
+        for (const rename of renames) store.setVariableLabel(rename.nodeId, rename.label);
       });
       setSel({ col: c0, row: r0, col2: c0 + width - 1, row2: r0 + block.length - 1 });
     } catch (error) { fail(error); }
@@ -432,7 +467,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
       if (!result) return;
       if (!result.valid) { onError('There is not enough room: the new size overlaps another variable'); return; }
       if (result.rows === Math.max(1, first.rowCount) && result.cols === block.span) return;
-      try { store.setCellFormula(nodeId, first.cellId, resizeLiteral(first.cell.value, result.rows, result.cols)); } catch (error) { fail(error); }
+      try { store.setCellFormula(nodeId, first.cellId, resizeLiteral(first.cell.value, result.rows, result.cols, first.cell.formula)); } catch (error) { fail(error); }
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
@@ -629,16 +664,23 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
 
   const fxText = fxDraft.value ?? (
     !activeColumn || !activeInfo ? '' :
-      activeInfo.kind === 'name' || !activeColumn.literal ? (activeColumn.cell.formula ?? '') : activeInfo.ext ? '' : rawValue(activeColumn.values[activeInfo.dr])
+      // A cell among the values shows just that value; the whole formula belongs to the name cell.
+      activeInfo.kind === 'name' ? (activeColumn.cell.formula ?? '') : activeInfo.ext ? '' : cellText(activeColumn, activeInfo.dr)
   );
-  const fxIsFormula = !!activeColumn && !!activeInfo && (activeInfo.kind === 'name' || !activeColumn.literal);
-  const boxText = boxDraft.value ?? (activeColumn && activeInfo
+  const fxIsFormula = !!activeColumn && activeInfo?.kind === 'name';
+  const boxShown = activeColumn && activeInfo
     ? activeInfo.kind === 'name' ? activeColumn.name
       : activeColumn.span > 1 ? `${activeColumn.name}(${activeInfo.dr + 1},${activeColumn.sub + 1})` : `${activeColumn.name}(${activeInfo.dr + 1})`
-    : `${columnLetter(active.col)}${active.row + 1}`);
+    : '';
 
-  const gotoBox = (text: string) => {
+  /**
+   * The symbol box: another variable's symbol (or symbol(row, column)) jumps to it, anything else renames the
+   * selected variable. On an empty cell it takes a cell address or creates a variable with that symbol.
+   */
+  const submitBox = (text: string) => {
     const t = text.trim();
+    const target = boxTarget.current;
+    if (!t || t === target.shown) return;
     // MATLAB-style: name, name(row) or name(row, column)
     const indexed = /^([A-Za-z][A-Za-z0-9_]*)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$/.exec(t);
     const named = indexed ? indexed[1] : t;
@@ -647,9 +689,19 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
       moveTo(first.gridCol + (indexed?.[3] ? Number(indexed[3]) - 1 : 0), first.gridRow + (indexed ? Number(indexed[2]) : 0));
       return;
     }
-    const match = /^([A-Za-z]+)(\d*)$/.exec(t);
-    if (match) { moveTo(columnIndexFromLetters(match[1]), match[2] ? Number(match[2]) - 1 : 0); return; }
-    fail(new Error(`"${text}" is not a cell or variable`));
+    try {
+      if (target.nodeId) {
+        const wasSelected = selectedVar.peek() === target.nodeId;
+        store.setVariableName(target.nodeId, t);
+        if (wasSelected) selectedVar.value = `calc-${t}`;
+        return;
+      }
+      const address = /^([A-Za-z]{1,2})(\d+)$/.exec(t);
+      if (address) moveTo(columnIndexFromLetters(address[1]), Number(address[2]) - 1);
+      else if (IDENT.test(t)) createAt(target.col, target.row, t);
+      else throw new Error(`"${t}" is not a symbol or cell`);
+      created.current = false;
+    } catch (error) { fail(error); }
   };
 
   /** While a formula is being typed, clicking a variable inserts its symbol instead of moving the selection. */
@@ -761,14 +813,15 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         classes.push('sheet-name');
         if (selectedVar.value === column.nodeId) classes.push('var-selected');
         colSpan = column.span;
-        title = `${column.name}${column.cell.formula ? ` = ${column.cell.formula}` : ''}${column.cell.error ? `\n${column.cell.error}` : ''}\nDrag to move`;
+        title = `${column.label !== column.name ? `${column.label}\n` : ''}${column.name}${column.cell.formula ? ` = ${column.cell.formula}` : ''}${column.cell.error ? `\n${column.cell.error}` : ''}\nDrag to move`;
         style = { textAlign: column.format?.HeaderAlignment ?? 'left' };
-        content = editor(c, r, 'left') ?? <span class="sheet-name-text" style={{ ...formatStyle(column.format), textAlign: undefined } as never}><i class="sheet-grip" aria-hidden="true">⠿</i>{!column.literal && <i class="fx-badge">ƒ</i>}{column.name}{column.format?.Unit && <i class="unit-badge">{column.format.Unit}</i>}</span>;
+        content = editor(c, r, 'left') ?? <span class="sheet-name-text" style={{ ...formatStyle(column.format), textAlign: undefined } as never}><i class="sheet-grip" aria-hidden="true">⠿</i>{!column.literal && <i class="fx-badge">ƒ</i>}{column.label}{column.label !== column.name && <i class="symbol-badge">{column.name}</i>}{column.format?.Unit && <i class="unit-badge">{column.format.Unit}</i>}</span>;
         if (column.span > 1) classes.push('b-right');
       } else if (info?.kind === 'data' && column) {
         const value = info.ext ? undefined : column.values[info.dr];
-        const align = column.format?.HorizontalAlignment ?? (typeof value === 'number' ? 'right' : 'left');
-        const text = formatNumber(value, column.format);
+        const align = column.format?.HorizontalAlignment ?? (typeof value === 'number' || isUnit(value) ? 'right' : 'left');
+        // A typed-in quantity reads as it was entered rather than rescaled (15000 m, not 15 km).
+        const text = isUnit(value) && column.sources ? column.sources[info.dr] : formatNumber(value, column.format);
         const decimalAlign = column.format?.AlignDecimal && typeof value === 'number' && Number.isFinite(value);
         classes.push(align, 'sheet-data');
         if (!column.literal) classes.push('cell-computed');
@@ -819,15 +872,26 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
       <div class="sheet-formula-bar">
         <input
           class="name-box"
-          aria-label="Name box"
-          value={boxText}
-          onFocus={(event) => { boxDraft.value = event.currentTarget.value; event.currentTarget.select(); }}
+          aria-label="Symbol"
+          placeholder="Symbol"
+          title="The variable's symbol, used in formulas"
+          value={boxDraft.value ?? boxShown}
+          onFocus={(event) => {
+            boxTarget.current = { nodeId: activeColumn?.nodeId, shown: boxShown, col: active.col, row: active.row };
+            boxDraft.value = event.currentTarget.value;
+            event.currentTarget.select();
+          }}
           onInput={(event) => { boxDraft.value = event.currentTarget.value; }}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') { event.preventDefault(); gotoBox(boxDraft.value ?? ''); boxDraft.value = null; wrapRef.current?.focus(); }
+            if (event.key === 'Enter') { event.preventDefault(); const text = boxDraft.value ?? ''; boxDraft.value = null; submitBox(text); wrapRef.current?.focus(); }
             if (event.key === 'Escape') { boxDraft.value = null; wrapRef.current?.focus(); }
           }}
-          onBlur={() => { boxDraft.value = null; }}
+          onBlur={() => {
+            const text = boxDraft.peek();
+            boxDraft.value = null;
+            // Clicking away keeps a rename, like the other name fields.
+            if (text !== null && boxTarget.current.nodeId) submitBox(text);
+          }}
         />
         <span class="fx-label" title={activeColumn?.name ?? ''}>ƒx</span>
         <SuggestInput
@@ -851,7 +915,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
             } else if (event.key === 'Escape') { fxDraft.value = null; wrapRef.current?.focus(); }
           }}
         />
-        {activeColumn && <span class="fx-hint">{fxIsFormula ? 'formula for whole variable' : 'value'}</span>}
+        {activeColumn && <span class="fx-hint">{fxIsFormula ? 'formula for whole variable' : activeColumn.literal ? 'value' : 'computed value'}</span>}
       </div>
       <div
         class="sheet-wrap"

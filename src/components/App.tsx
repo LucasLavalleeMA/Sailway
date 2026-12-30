@@ -139,6 +139,7 @@ interface ResizeState {
   value: unknown;
   axis: 'x' | 'y' | 'xy';
   cellW: number;
+  formula?: string;
 }
 
 interface WireDraft {
@@ -945,6 +946,17 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     const node = store.workspace.value.nodes.find((item) => item.id === id);
     return node?.outputs.find((cell) => cell.id === 'result')?.name ?? '';
   };
+  const selectedLabel = (): string => {
+    const id = selectedNodeIds()[0];
+    const node = store.workspace.value.nodes.find((item) => item.id === id);
+    const symbol = selectedSymbol();
+    return node && node.title !== symbol ? node.title : '';
+  };
+  const labelSelected = (label: string, input: HTMLInputElement) => {
+    const id = selectedNodeIds()[0];
+    if (!id || label.trim() === selectedLabel()) { input.value = selectedLabel(); return; }
+    try { store.setVariableLabel(id, label); operationError.value = ''; } catch (error) { input.value = selectedLabel(); operationError.value = error instanceof Error ? error.message : String(error); }
+  };
   const renameSelected = (name: string, input: HTMLInputElement) => {
     const id = selectedNodeIds()[0];
     const next = name.trim();
@@ -1220,7 +1232,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
         resizePreview.value = null;
         if (preview && (preview.rows !== currentResize.rows || preview.cols !== currentResize.cols)) {
           try {
-            store.setCellFormula(currentResize.nodeId, currentResize.cellId, resizeLiteral(currentResize.value, preview.rows, preview.cols));
+            store.setCellFormula(currentResize.nodeId, currentResize.cellId, resizeLiteral(currentResize.value, preview.rows, preview.cols, currentResize.formula));
             operationError.value = '';
           } catch (error) { operationError.value = error instanceof Error ? error.message : String(error); }
         }
@@ -1313,9 +1325,16 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
   const visual = visualNodes(workspace);
   const wireCount = workspace.wires.length;
 
+  /** Blurs (and so saves) the field being typed in when a press elsewhere would not do it by itself. */
+  const commitFocusedField = (event: Event) => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.matches('input, textarea, math-field') && !active.contains(event.target as Node)) active.blur();
+  };
+
   const startDrag = (node: GraphNode, element: HTMLElement, event: PointerEvent) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button:not(.editable-name)')) return;
     stopGlide();
+    commitFocusedField(event);
     event.preventDefault();
     const ownIds = workspace.groups.find((group) => group.id === node.groupId)?.nodeIds ?? [node.id];
     const together = picked.value.length > 1 && ownIds.some((id) => picked.value.includes(id));
@@ -1354,6 +1373,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
       return;
     }
     if (!pan) return;
+    commitFocusedField(event);
     event.preventDefault();
     panState.current = {
       pointerX: event.clientX,
@@ -1374,7 +1394,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     const measured = grid ? grid.getBoundingClientRect().width / viewport.value.scale / cols : CELL_WIDTH;
     resizeState.current = {
       nodeId: member.id, cellId: cell.id, pointerX: event.clientX, pointerY: event.clientY, axis,
-      rows: Math.max(1, rows.length), cols, value: cell.value, cellW: Math.max(24, measured),
+      rows: Math.max(1, rows.length), cols, value: cell.value, formula: cell.formula, cellW: Math.max(24, measured),
     };
     resizePreview.value = { nodeId: member.id, cellId: cell.id, rows: Math.max(1, rows.length), cols, cellW: Math.max(24, measured) };
   };
@@ -1411,9 +1431,9 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     }
   };
 
-  const editGridValue = (nodeId: string, cellId: string, value: unknown, row: number, column: number, input: string) => {
+  const editGridValue = (nodeId: string, cell: CellModel, row: number, column: number, input: string) => {
     try {
-      store.setCellFormula(nodeId, cellId, editLiteralValue(value, row, column, input));
+      store.setCellFormula(nodeId, cell.id, editLiteralValue(cell, row, column, input));
       operationError.value = '';
     } catch (error) {
       operationError.value = error instanceof Error ? error.message : String(error);
@@ -2034,6 +2054,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
             </RibbonGroup>
             <RibbonGroup label="Variable">
               <div class="rb-stack">
+                <label class="rb-field">Name <input key={`name-${selectedNodeIds()[0] ?? ''}-${selectedLabel()}`} defaultValue={selectedLabel()} placeholder={selectedSymbol()} disabled={!selectedSymbol()} aria-label="Variable name" title="The name shown in headers (x.name)" onKeyDown={(event) => { if (event.key === 'Enter') { event.currentTarget.blur(); } else if (event.key === 'Escape') { event.currentTarget.value = selectedLabel(); event.currentTarget.blur(); } }} onBlur={(event) => labelSelected(event.currentTarget.value, event.currentTarget)} /></label>
                 <label class="rb-field">Symbol <input key={`sym-${selectedNodeIds()[0] ?? ''}`} defaultValue={selectedSymbol()} disabled={!selectedSymbol()} aria-label="Variable symbol" onKeyDown={(event) => { if (event.key === 'Enter') { event.currentTarget.blur(); } else if (event.key === 'Escape') { event.currentTarget.value = selectedSymbol(); event.currentTarget.blur(); } }} onBlur={(event) => renameSelected(event.currentTarget.value, event.currentTarget)} /></label>
               </div>
             </RibbonGroup>
@@ -2295,8 +2316,8 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
                           cellFormatAt={(row, column) => { const place = placements.get(member.id); return place ? cellFormats[cellKey(place.col + column, place.row + 1 + row)] : undefined; }}
                           collapsed={visualNode.collapsed}
                           onExpand={() => applyFormat({ Collapsed: null }, visualNode.members.map((member) => member.id))}
-                          onEdit={isLiteralCell(cell)
-                            ? (row, column, input) => editGridValue(member.id, cell.id, cell.value, row, column, input)
+                          onEdit={isLiteralCell(cell) && member.inputs.every((input) => input.id === 'arg-self')
+                            ? (row, column, input) => editGridValue(member.id, cell, row, column, input)
                             : undefined}
                         />
                         </div>

@@ -3,6 +3,7 @@ import type { CellFormat } from './model';
 import { SPREADSHEET_SCOPE } from './spreadsheetFunctions';
 import { DEGREE_FUNCTIONS, parseAngleModeLine, type AngleMode } from './angles';
 import * as math from 'mathjs';
+import { UNIT_SCOPE, isUnitName, unitSymbols, withUnits } from './units';
 import type { GraphNode, NodeGroup, PlotGraph, PlotSeries, VariableFormat, Workspace, Wire } from './model';
 import { textToWorkspace } from './parser';
 import { inferDagLayout } from './layout';
@@ -107,6 +108,22 @@ export function renameSymbolInLines(lines: string[], from: string, to: string): 
     const fn = /^\s*[A-Za-z][A-Za-z0-9_]*\s*\(([^()]*)\)\s*=/.exec(code);
     if (fn && fn[1].split(',').map((p) => p.trim()).includes(from)) return raw;
     const isCommand = /^\s*(?:[A-Za-z][A-Za-z0-9_]*\s*=\s*)?(?:Node|Graph)\s*\(/.test(code);
+    // Occurrences of `from` that are units (the m of `3 m/s`) keep their spelling.
+    const unitUses = new Set<number>();
+    const definition = isUnitName(from) && !isCommand ? DEFINITION_LINE.exec(code) : null;
+    if (definition) {
+      try {
+        const tree = math.parse(definition[4]);
+        const units = unitSymbols(tree, definition[4], [from]);
+        let occurrence = code.slice(0, code.length - definition[4].length).split(/[^A-Za-z0-9_]+/).filter((word) => word === from).length;
+        tree.traverse((node) => {
+          if (node.type !== 'SymbolNode' || (node as math.SymbolNode).name !== from) return;
+          if (units.has(node)) unitUses.add(occurrence);
+          occurrence += 1;
+        });
+      } catch { /* an unfinished line has no units to keep */ }
+    }
+    let seen = 0;
     let result = '', i = 0;
     while (i < code.length) {
       const c = code[i];
@@ -121,7 +138,11 @@ export function renameSymbolInLines(lines: string[], from: string, to: string): 
         const word = code.slice(i, j);
         const previous = result.trimEnd().slice(-1);
         const optionKey = isCommand && /^\s*=(?!=)/.test(code.slice(j)) && (previous === '(' || previous === ',');
-        result += word === from && previous !== '.' && !optionKey ? to : word;
+        const unitUse = word === from && unitUses.has(seen++);
+        const renamed = word === from && previous !== '.' && !optionKey && !unitUse;
+        // `2 mass` renamed to `2 m` would read as metres, so the product is written out.
+        if (renamed && isUnitName(to) && /(?<![A-Za-z_])[0-9.]+\s*$/.test(result)) result = `${result.trimEnd()} * `;
+        result += renamed ? to : word;
         i = j; continue;
       }
       result += c; i++;
@@ -514,8 +535,9 @@ function createCalculatorReader(metadata: Workspace) {
       const parsed = math.parse(expression);
       const dependencies = new Set<string>();
       let missing: string | undefined;
+      const units = unitSymbols(parsed, expression, definitions.keys(), parameters);
       parsed.traverse((node) => {
-        if (node.type !== 'SymbolNode') return;
+        if (node.type !== 'SymbolNode' || units.has(node)) return;
         const symbol = node.toString();
         if (parameters.includes(symbol)) return;
         if (definitions.has(symbol)) { dependencies.add(symbol); return; }
@@ -529,7 +551,11 @@ function createCalculatorReader(metadata: Workspace) {
         if (missing) throw new Error(`"${missing}" is not defined`);
         const failed = [...dependencies].find((dependency) => failures.has(dependency));
         if (failed) throw new Error(`dependency "${failed}" failed: ${failures.get(failed)}`);
-        math.evaluate(isFunction ? `${name}(${parameters.join(',')}) = ${expression}` : `${name} = ${expression}`, scope);
+        if (units.size) {
+          for (const [key, value] of Object.entries(UNIT_SCOPE)) scope.set(key, value);
+          const body = withUnits(parsed, units);
+          (isFunction ? new math.FunctionAssignmentNode(name, parameters, body) : new math.AssignmentNode(new math.SymbolNode(name), body as never)).compile().evaluate(scope);
+        } else math.evaluate(isFunction ? `${name}(${parameters.join(',')}) = ${expression}` : `${name} = ${expression}`, scope);
       } catch (error) {
         scope.delete(name);
         failures.set(name, error instanceof Error ? error.message : String(error));
@@ -891,6 +917,20 @@ function identifiersIn(code: string): string[] {
   return code.replace(/"[^"]*"|'[^']*'/g, ' ').match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
 }
 
+/** The variables a definition reads: its identifiers without the ones that are units. */
+function variablesIn(expression: string, names: Set<string>, params: Set<string>): string[] {
+  try {
+    const tree = math.parse(expression);
+    const units = unitSymbols(tree, expression, names, params);
+    if (!units.size) return identifiersIn(expression);
+    const found: string[] = [];
+    tree.traverse((node) => { if (node.type === 'SymbolNode' && !units.has(node)) found.push((node as math.SymbolNode).name); });
+    return found;
+  } catch {
+    return identifiersIn(expression);
+  }
+}
+
 /**
  * Reorders definition lines so every variable is defined after the variables it uses (a stable
  * topological sort). Property, Node and comment lines follow the definition they belong to. The
@@ -902,7 +942,7 @@ export function sortCalculatorDefinitions(text: string): string {
   const lines = text.split(/\r?\n/);
   const trailing = lines.length > 0 && lines[lines.length - 1] === '';
   if (trailing) lines.pop();
-  const defs: Array<{ index: number; name: string; deps: Set<string> }> = [];
+  const defs: Array<{ index: number; name: string; deps: Set<string>; params: Set<string>; expression: string }> = [];
   const names = new Set<string>();
   for (let index = 0; index < lines.length; index++) {
     const match = DEFINITION_LINE.exec(splitComment(lines[index])[0]);
@@ -910,9 +950,9 @@ export function sortCalculatorDefinitions(text: string): string {
     if (names.has(match[1])) return text;
     names.add(match[1]);
     const params = new Set((match[3] ?? '').split(',').map((part) => part.trim()).filter(Boolean));
-    defs.push({ index, name: match[1], deps: new Set(identifiersIn(match[4]).filter((id) => !params.has(id))) });
+    defs.push({ index, name: match[1], deps: new Set(), params, expression: match[4] });
   }
-  for (const def of defs) def.deps = new Set([...def.deps].filter((id) => names.has(id) && id !== def.name));
+  for (const def of defs) def.deps = new Set(variablesIn(def.expression, names, def.params).filter((id) => !def.params.has(id) && names.has(id) && id !== def.name));
   const sorted: typeof defs = [];
   const done = new Set<string>();
   let remaining = defs.slice();

@@ -1,6 +1,9 @@
-import { format } from 'mathjs';
+import * as math from 'mathjs';
+import { format, isUnit } from 'mathjs';
 import type { CellModel, VariableFormat, Workspace } from './model';
-import { isLiteralCell, valueData, valueRows } from './grid';
+import { entrySource, isLiteralCell, joinSources, literalSources, valueData, valueRows } from './grid';
+
+export { entrySource };
 
 /**
  * Pure helpers behind the spreadsheet view. The sheet never owns data: every edit is turned into a
@@ -12,7 +15,11 @@ export interface SheetColumn {
   nodeId: string;
   cellId: string;
   name: string;
+  /** The display name (`x.name = "..."`), or the symbol when it has none. */
+  label: string;
   cell: CellModel;
+  /** For a literal variable, each row's formula text (`3 m / s`, `"trial 1"`). */
+  sources?: string[];
   /** Column index inside a matrix variable (0 for scalars and vectors). */
   sub: number;
   /** Number of sheet columns the variable spans. */
@@ -86,10 +93,13 @@ export function sheetColumns(workspace: Workspace): SheetColumn[] {
   }
   for (const { node, cell, shape, rows, span } of entries) {
     const at = spot.get(node.id)!;
+    const literal = isLiteralCell(cell) && !cell.error && node.inputs.every((input) => input.id === 'arg-self');
+    const sources = literal ? literalSources(cell.formula, cell.value) : undefined;
     for (let sub = 0; sub < span; sub++) {
       columns.push({
-        key: `${node.id}#${sub}`, nodeId: node.id, cellId: cell.id, name: cell.name, cell, sub, span,
-        literal: isLiteralCell(cell) && !cell.error, shape, rowCount: rows.length,
+        key: `${node.id}#${sub}`, nodeId: node.id, cellId: cell.id, name: cell.name, label: node.title, cell, sub, span,
+        ...(sources ? { sources: sources.map((row) => row[sub]) } : {}),
+        literal, shape, rowCount: rows.length,
         values: rows.map((row) => row[sub]), format: node.format, gridCol: at.col + sub, gridRow: at.row,
       });
     }
@@ -107,7 +117,41 @@ export function formatValue(value: unknown): string {
 /** What a user sees when editing: raw strings, numbers at full precision. */
 export function rawValue(value: unknown): string {
   if (typeof value === 'number') return String(value);
+  // A string that would read back as a number or quantity keeps its quotes.
+  if (typeof value === 'string') return entrySource(value) === JSON.stringify(value.trim()) ? value : JSON.stringify(value);
   return formatValue(value);
+}
+
+/** The text to edit for one data row of a column. */
+export function cellText(column: SheetColumn, row: number): string {
+  const value = column.values[row];
+  return isUnit(value) && column.sources?.[row] !== undefined ? column.sources[row] : rawValue(value);
+}
+
+/**
+ * A symbol for a display name: the initials of several words ("Kinetic Energy (J)" is KE) or the one
+ * word there is. Falls back to ans when that is taken or a built-in name.
+ */
+export function symbolFromLabel(label: string, used: Set<string>): string {
+  const words = label.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').match(/[A-Za-z][A-Za-z0-9]*/g) ?? [];
+  const symbol = words.length > 1 ? words.map((word) => word[0]).join('') : words[0] ?? '';
+  if (symbol && !used.has(symbol) && !(symbol in math)) { used.add(symbol); return symbol; }
+  return sanitizeName('ans', used, 'ans');
+}
+
+/** True for text that is a number or a quantity rather than a word. */
+export function isValueText(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed !== '' && !entrySource(trimmed).startsWith('"');
+}
+
+/** A pasted block starts with a header row when its first row is all words and numbers or quantities follow. */
+export function hasHeaderRow(rows: string[][]): boolean {
+  if (rows.length < 2) return false;
+  const [first, ...rest] = rows;
+  return first.some((cell) => cell.trim() !== '')
+    && first.every((cell) => !isValueText(cell) && !isFormulaEntry(cell))
+    && rest.some((row) => row.some(isValueText));
 }
 
 export function parseEntry(text: string): number | string {
@@ -115,6 +159,7 @@ export function parseEntry(text: string): number | string {
   if (trimmed !== '' && Number.isFinite(Number(trimmed))) return Number(trimmed);
   return trimmed;
 }
+
 
 export function isFormulaEntry(text: string): boolean {
   const t = text.trim();
@@ -124,10 +169,6 @@ export function isFormulaEntry(text: string): boolean {
 export function entryFormula(text: string): string {
   const t = text.trim();
   return t.startsWith('=') ? t.slice(1).trim() : t;
-}
-
-function literal(items: unknown): string {
-  return JSON.stringify(items);
 }
 
 /**
@@ -146,22 +187,18 @@ export function writeBlock(columns: SheetColumn[], startColumn: number, startRow
     const first = cols[0];
     if (!first.literal) throw new Error(`"${first.name}" is computed from a formula; edit the formula instead`);
     const width = first.span;
-    const existing = first.shape === 'matrix'
-      ? valueRows(first.cell.value).map((row) => [...row])
-      : first.cell.value === undefined ? [] : first.shape === 'scalar' ? [[toData(first.cell.value)]] : valueRows(first.cell.value).map((row) => [...row]);
-    const rows = existing.map((row) => [...row]);
+    const rows = first.cell.value === undefined ? [] : literalSources(first.cell.formula, first.cell.value).map((row) => [...row]);
     for (let r = 0; r < block.length; r++) {
       const rowIndex = startRow + r;
-      while (rows.length <= rowIndex) rows.push(Array(width).fill(0));
+      while (rows.length <= rowIndex) rows.push(Array(width).fill('0'));
       for (const column of cols) {
         const blockColumn = columns.indexOf(column) - startColumn;
         const text = block[r][blockColumn];
         if (text === undefined || text === '') continue;
-        rows[rowIndex][column.sub] = parseEntry(text);
+        rows[rowIndex][column.sub] = entrySource(text);
       }
     }
-    const next = first.shape === 'matrix' ? rows : rows.length <= 1 && first.shape === 'scalar' ? (rows[0]?.[0] ?? 0) : rows.map((row) => row[0]);
-    result.set(nodeId, literal(next));
+    result.set(nodeId, joinSources(rows, first.shape));
   }
   return result;
 }
@@ -174,17 +211,17 @@ export function clearBlock(columns: SheetColumn[], startColumn: number, endColum
     const cols = columns.filter((column) => column.nodeId === nodeId);
     const first = cols[0];
     if (!first.literal || first.cell.value === undefined) continue;
-    const rows = valueRows(first.cell.value).map((row) => [...row]);
+    const rows = literalSources(first.cell.formula, first.cell.value).map((row) => [...row]);
     const touched = cols.filter((column) => columns.indexOf(column) >= startColumn && columns.indexOf(column) <= endColumn);
     const wholeWidth = touched.length === cols.length;
     if (wholeWidth && endRow >= rows.length - 1 && first.shape !== 'scalar') {
       const kept = rows.slice(0, Math.max(0, startRow));
       if (!kept.length) { result.set(nodeId, '0'); continue; }
-      result.set(nodeId, literal(first.shape === 'matrix' ? kept : kept.map((row) => row[0])));
+      result.set(nodeId, joinSources(kept, first.shape));
       continue;
     }
-    for (let r = startRow; r <= Math.min(endRow, rows.length - 1); r++) for (const column of touched) rows[r][column.sub] = 0;
-    result.set(nodeId, literal(first.shape === 'matrix' ? rows : first.shape === 'scalar' ? (rows[0]?.[0] ?? 0) : rows.map((row) => row[0])));
+    for (let r = startRow; r <= Math.min(endRow, rows.length - 1); r++) for (const column of touched) rows[r][column.sub] = '0';
+    result.set(nodeId, joinSources(rows, first.shape));
   }
   return result;
 }
@@ -254,16 +291,17 @@ export function csvToDefinitions(rows: string[][], usedNames: Set<string>): stri
   const lines: string[] = [];
   for (let c = 0; c < width; c++) {
     const name = sanitizeName(hasHeader ? (header[c] ?? '') : '', usedNames, 'col');
-    const items = body.map((row) => parseEntry(row[c] ?? ''));
-    lines.push(`${name} = ${literal(items.length === 1 ? items[0] : items)}`);
+    const items = body.map((row) => entrySource(row[c] ?? ''));
+    lines.push(`${name} = ${items.length === 1 ? items[0] : `[${items.join(',')}]`}`);
     if (items.length > 20) lines.push(`${name}.Collapsed = true`);
   }
   return lines;
 }
 
 /** New formula for a literal variable resized to rows x cols (new cells are 0). */
-export function resizeLiteral(value: unknown, rows: number, cols: number): string {
+export function resizeLiteral(value: unknown, rows: number, cols: number, formula?: string): string {
   const existing = valueRows(value);
+  const sources = literalSources(formula, value);
   // New cells continue an arithmetic sequence of at least two numbers in their row or column, else are 0.
   const sequence = (items: unknown[], index: number): number | undefined => {
     const known = items.filter((item) => item !== undefined);
@@ -274,14 +312,14 @@ export function resizeLiteral(value: unknown, rows: number, cols: number): strin
     return Math.round((numbers[0] + step * index) * 1e10) / 1e10;
   };
   const grid = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => {
-    const old = existing[r]?.[c];
+    const old = sources[r]?.[c];
     if (old !== undefined) return old;
-    if (r >= existing.length && c < (existing[0]?.length ?? 0)) return sequence(existing.map((row) => row[c]), r) ?? 0;
-    if (c >= (existing[0]?.length ?? 0) && r < existing.length) return sequence(existing[r], c) ?? 0;
-    return 0;
+    if (r >= existing.length && c < (existing[0]?.length ?? 0)) return String(sequence(existing.map((row) => row[c]), r) ?? 0);
+    if (c >= (existing[0]?.length ?? 0) && r < existing.length) return String(sequence(existing[r], c) ?? 0);
+    return '0';
   }));
-  if (cols === 1) return literal(rows === 1 ? grid[0][0] : grid.map((row) => row[0]));
-  return literal(grid);
+  if (cols === 1) return joinSources(grid, rows === 1 ? 'scalar' : 'vector');
+  return joinSources(grid, 'matrix');
 }
 
 export function isIndependentLiteral(node: { inputs: Array<{ id: string }>; parameters?: unknown; outputs: CellModel[] }): boolean {

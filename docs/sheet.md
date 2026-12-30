@@ -5,15 +5,19 @@ row on top and its values below. Blocks can sit anywhere on the grid and never o
 
 ## Creating and editing
 
-- Select an empty cell and type. A name (`speed`) makes an empty variable, `speed = 12` or
-  `d = speed * 2` makes a defined one, and a bare number makes an automatically named variable.
-  After creating a variable the matching cell (value after a name, name after a value) is selected.
-- Type a number in the cell directly below a scalar to turn it into a vector. The row of cells below a
-  block (`+ New variable` on the name row) creates new variables.
-- Editing a derived value replaces the formula with the typed value; use `=` to keep a formula.
-- While editing a formula, click an existing variable to insert its name. The formula bar shows the
-  whole formula and accepts function suggestions after two letters.
-- Excel and clipboard paste fill a rectangular range. Text values are allowed.
+- Select an empty cell and type. Words become a variable's name (`Kinetic Energy (J)` gets the symbol
+  `KE` from its initials, or `ans` if that is taken), a single word is the symbol itself, `m = 3kg` or
+  `d = speed * 2` makes a defined variable, and a bare number or quantity makes an `v` variable.
+- A number with units such as `3m/s` is a [quantity](language.md#units). Type `"3m/s"` to keep it as text.
+- Type in the cell directly below a variable to add a value to it.
+- The name row shows the variable's name; editing it changes the name, not the symbol. The **Symbol** box
+  beside the formula bar renames the symbol (formulas follow), and the ribbon's Variable group has both
+  Name and Symbol.
+- With the name row selected the formula bar holds the whole formula. On a value it shows just that
+  value. While editing a formula, click an existing variable to insert its symbol.
+- Editing a computed variable needs `=`, which replaces its formula.
+- Paste from Excel or the clipboard. If the first row is all words with numbers below it, it names the
+  new variables.
 - Ctrl+B, Ctrl+I and Ctrl+U format the selected cells; Delete clears them.
 
 ## Moving and resizing
@@ -21,7 +25,7 @@ row on top and its values below. Blocks can sit anywhere on the grid and never o
 - Drag a block's name to move it; it snaps to free cells and cannot overlap another block.
 - Select several blocks and drag one to move them together.
 - Drop a name on another block's name to swap the two, if both still fit.
-- Drag the corner handle to resize. If the existing numbers form an arithmetic sequence, growing the
+- Drag the arrow in a block's bottom right corner to resize. If the existing numbers form an arithmetic sequence, growing the
   block continues it; otherwise new cells are zero. A preview shows what will be lost or kept.
 - Drag a column letter's right edge to set the column width; double-click it to reset.
 

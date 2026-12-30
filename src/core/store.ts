@@ -389,6 +389,19 @@ export class WorkspaceStore {
     if (!this.replaceFromText(text)) throw new Error(this.parseError.value ?? 'Could not rename variable');
   }
 
+  /** The display name shown in headers, written as `x.name = "..."`; empty or the symbol removes it. */
+  setVariableLabel(nodeId: string, label: string): void {
+    this.flushPaused();
+    if (this.parseError.value) throw new Error('Fix the workspace text before changing the canvas');
+    const node = this.workspace.value.nodes.find((item) => item.id === nodeId);
+    const canonical = this.workspace.value.nodes.find((item) => item.id === (node?.canonicalId ?? node?.id));
+    const symbol = canonical?.source === 'calculator' ? canonical.outputs.find((cell) => cell.id === 'result')?.name : undefined;
+    if (!this.calculatorMode || !symbol) throw new Error('Variable names require calculator text');
+    const name = label.trim();
+    const text = writeVariableProperty(this.text.value, symbol, 'name', !name || name === symbol ? null : JSON.stringify(name));
+    if (text !== this.text.value && !this.replaceFromText(text)) throw new Error(this.parseError.value ?? 'Could not set the name');
+  }
+
   /** Apply font/alignment/collapse properties to variables as MATLAB-style property lines. null removes one. */
   setVariableFormat(nodeIds: string[], patch: { [K in keyof VariableFormat]?: VariableFormat[K] | null }): void {
     this.flushPaused();

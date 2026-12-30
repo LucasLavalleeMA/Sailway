@@ -1,3 +1,4 @@
+import { isUnit } from 'mathjs';
 import type { PlotGraph, Workspace } from './model';
 import { valueRows } from './grid';
 
@@ -66,7 +67,11 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     if (cell.value === undefined) throw new Error(`Add values to ${symbol} before plotting.`);
     const rows = valueRows(cell.value);
     if (!rows.length || rows.some((row) => row.some((value) => value === undefined || value === null))) throw new Error(`Add values to ${symbol} before plotting.`);
-    return rows;
+    // Quantities are plotted as their numbers, all in the unit of the first one.
+    const first = rows[0]?.[0];
+    if (!isUnit(first)) return rows;
+    const unit = first.formatUnits();
+    return rows.map((row) => row.map((value) => isUnit(value) ? value.toNumber(unit) : value));
   };
   const entries = [{ ySymbol: plot.ySymbol, label: plot.ySymbol, color: s.lineColor }, ...(matrix ? [] : plot.series)];
   const ys = entries.map((entry) => get(entry.ySymbol));
