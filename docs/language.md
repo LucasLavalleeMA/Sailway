@@ -68,6 +68,23 @@ the units (`0.5 * 3 kg * (15 m/s)^2` is `337.5 J`), and `v to km/h` converts.
 A variable may share a unit's name. Then `2t` (one letter glued to the number) and `0.5 m v^2` mean the
 variable, while `3 m` and `3m/s` mean the unit. Write `2 * m` when you mean the variable.
 
+## Number formats
+
+`NumberFormat` sets how numbers are written below the line, for the lines after it:
+
+```
+NumberFormat("number", 3)
+a = 2 / 3                  # 0.667
+NumberFormat("percent")
+b = a                      # 66.7%
+NumberFormat("general")    # back to full precision
+```
+
+The formats are `"general"`, `"number"`, `"percent"` and `"scientific"`, with 0 to 12 decimals.
+A variable's own `x.NumberFormat` and `x.Decimals` win over the default. Only the display changes;
+calculations keep every digit. Quantities are written as decimals under `"percent"`. The project
+settings, beside radians and degrees, edit the line at the top of the file.
+
 ## Blank cells
 
 `""` in a list of numbers is a blank, as left by a gap in a CSV file or a cleared sheet cell:

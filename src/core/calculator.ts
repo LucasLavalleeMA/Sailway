@@ -3,6 +3,7 @@ import type { CellFormat } from './model';
 import { SPREADSHEET_SCOPE } from './spreadsheetFunctions';
 import { mayHaveGaps, withBlanks } from './blanks';
 import { FIT_TYPES } from './fits';
+import { effectiveDisplay, numberWriter, parseNumberFormatLine, type NumberDisplay } from './numberFormat';
 import { DEGREE_FUNCTIONS, parseAngleModeLine, type AngleMode } from './angles';
 import * as math from 'mathjs';
 import { UNIT_SCOPE, isUnitName, unitSymbols, withUnits } from './units';
@@ -542,6 +543,8 @@ function createCalculatorReader(metadata: Workspace) {
         columnWidths[String(column - 1)] = width;
         return { kind: 'property', text: `${width}px` };
       }
+      const numberLine = parseNumberFormatLine(line);
+      if (numberLine) return { kind: 'property', text: [numberLine.NumberFormat ?? 'general', numberLine.Decimals === undefined ? '' : `${numberLine.Decimals} decimals`].filter(Boolean).join(', ') };
       const angleLine = parseAngleModeLine(line);
       if (angleLine) {
         angleMode = angleLine;
@@ -663,28 +666,65 @@ function createCalculatorReader(metadata: Workspace) {
   return { process, workspace };
 }
 
+/** Index of a project setting among the settings calls that precede the first definition, or -1. */
+function settingLine(lines: string[], matches: (code: string) => boolean): number {
+  for (let index = 0; index < lines.length; index++) {
+    const code = splitComment(lines[index])[0].trim();
+    if (!code) continue;
+    if (matches(code)) return index;
+    if (!/^(AngleMode|NumberFormat)\s*\(/i.test(code)) break;
+  }
+  return -1;
+}
+
+const withScript = (text: string, lines: string[]) => {
+  const sections = text.split(separator);
+  return lines.join('\n') + (sections.length > 1 ? `\n---\n${sections.slice(1).join('\n---\n')}` : '');
+};
+
 /** The project's angle unit: the `AngleMode(...)` call that precedes the first definition (radians when absent). */
 export function readAngleMode(text: string): AngleMode {
-  for (const raw of text.split(separator)[0].split(/\r?\n/)) {
-    const code = splitComment(raw)[0].trim();
-    if (!code) continue;
-    return parseAngleModeLine(code) ?? 'radians';
+  const lines = text.split(separator)[0].split(/\r?\n/);
+  const index = settingLine(lines, (code) => !!parseAngleModeLine(code));
+  return index < 0 ? 'radians' : parseAngleModeLine(splitComment(lines[index])[0].trim())!;
+}
+
+/** The project's number format: the `NumberFormat(...)` call that precedes the first definition. */
+export function readNumberFormat(text: string): NumberDisplay {
+  const lines = text.split(separator)[0].split(/\r?\n/);
+  const index = settingLine(lines, (code) => CALL_NUMBER_FORMAT.test(code));
+  try { return index < 0 ? {} : parseNumberFormatLine(splitComment(lines[index])[0].trim()) ?? {}; } catch { return {}; }
+}
+
+/** Sets the top-of-file `NumberFormat(...)` line; the plain general format removes it. */
+export function writeNumberFormat(text: string, display: NumberDisplay): string {
+  const lines = text.split(separator)[0].split(/\r?\n/);
+  const index = settingLine(lines, (code) => CALL_NUMBER_FORMAT.test(code));
+  const plain = !display.NumberFormat && display.Decimals === undefined;
+  if (plain) {
+    if (index < 0) return text;
+    lines.splice(index, 1);
+  } else {
+    const statement = `NumberFormat("${display.NumberFormat ?? 'general'}"${display.Decimals === undefined ? '' : `, ${display.Decimals}`})`;
+    const angle = settingLine(lines, (code) => !!parseAngleModeLine(code));
+    if (index >= 0) lines[index] = statement; else lines.splice(angle + 1, 0, statement);
   }
-  return 'radians';
+  return withScript(text, lines);
 }
 
 /** Sets the top-of-file `AngleMode(...)` line, adding it when needed. Switching back to radians edits it in place. */
 export function writeAngleMode(text: string, mode: AngleMode): string {
   const sections = text.split(separator);
   const lines = sections[0].split(/\r?\n/);
-  const first = lines.findIndex((line) => splitComment(line)[0].trim() !== '');
+  const first = settingLine(lines, (code) => !!parseAngleModeLine(code));
   const statement = `AngleMode("${mode}")`;
-  if (first >= 0 && parseAngleModeLine(splitComment(lines[first])[0].trim())) lines[first] = statement;
+  if (first >= 0) lines[first] = statement;
   else if (mode === 'radians') return text;
-  else lines.splice(Math.max(0, first >= 0 ? 0 : 0), 0, statement);
+  else lines.unshift(statement);
   return lines.join('\n') + (sections.length > 1 ? `\n---\n${sections.slice(1).join('\n---\n')}` : '');
 }
 
+const CALL_NUMBER_FORMAT = /^NumberFormat\s*\(/;
 const DECORATION_LINE = /^\s*(?:Format|ColumnWidth)\s*\(/;
 
 /** Replaces every Format(...) and ColumnWidth(...) line with the canonical lines for the given decoration. */
@@ -895,16 +935,17 @@ const PREVIEW_ITEMS = 12;
  * size) so formatting never scales with the data: formatting every element of a 100,000 element
  * vector on each keystroke took seconds.
  */
-export function previewValue(value: unknown): string {
+export function previewValue(value: unknown, display: NumberDisplay = {}): string {
+  const write = numberWriter(display);
   const data = math.isMatrix(value) ? value.valueOf() : value;
-  if (!Array.isArray(data)) return math.format(value as never, { precision: 14 });
-  const one = (item: unknown) => Array.isArray(item) ? row(item) : math.format(item as never, { precision: 14 });
+  if (!Array.isArray(data)) return write(value);
+  const one = (item: unknown): string => Array.isArray(item) ? row(item) : write(item);
   const row = (items: unknown[]): string => items.length <= PREVIEW_ITEMS + 1
     ? `[${items.map(one).join(', ')}]`
     : `[${items.slice(0, PREVIEW_ITEMS).map(one).join(', ')}, …, ${one(items[items.length - 1])}]`;
   const matrix = Array.isArray(data[0]);
   const count = matrix ? data.length * (data[0] as unknown[]).length : data.length;
-  if (count <= 64) return math.format(value as never, { precision: 14 });
+  if (count <= 64) return write(value);
   const size = matrix ? `${data.length}×${(data[0] as unknown[]).length}` : `${data.length} values`;
   return `${row(data)}  (${size})`;
 }
@@ -918,6 +959,9 @@ export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspac
   const priorByLine = new Map([...priorById.values()].map((node) => [node.calculatorLine, node]));
   const priorGroups = new Map(allGroups(evaluatedWorkspace).filter((group) => group.calculatorAlias)
     .map((group) => [group.calculatorAlias!, group]));
+  // The NumberFormat(...) call in force, which changes how the lines after it are written.
+  let numbers: NumberDisplay = {};
+  const show = (value: unknown, node?: GraphNode) => previewValue(value, effectiveDisplay(node?.format, numbers));
   for (let index = 0; index < lines.length; index++) {
     const line = index + 1, code = splitComment(lines[index])[0].trim();
     const entry: { line: number; text: string; error?: string } = { line, text: '' };
@@ -927,7 +971,7 @@ export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspac
       const definition = /^([A-Za-z][A-Za-z0-9_]*)(?:\s*\([^()]*\))?\s*=/.exec(code);
       const priorNode = definition ? priorById.get(`calc-${definition[1]}`) : priorByLine.get(line);
       const priorOutput = priorNode?.outputs.find((cell) => cell.id === 'result');
-      if (priorOutput?.value !== undefined) entry.text = previewValue(priorOutput.value);
+      if (priorOutput?.value !== undefined) entry.text = show(priorOutput.value, priorNode);
       if (priorOutput?.error) entry.error = priorOutput.error;
       const priorProperty = /^([A-Za-z][A-Za-z0-9_]*)\.name\b/.exec(code);
       if (priorProperty) {
@@ -942,11 +986,12 @@ export function calculatorLineOutputs(text: string, evaluatedWorkspace: Workspac
         } else if (result.kind === 'plot') {
           entry.text = result.plot.title;
         } else if (result.kind === 'property') {
+          numbers = parseNumberFormatLine(code) ?? numbers;
           entry.text = result.text;
         } else if (result.kind === 'definition') {
           const output = priorById.get(result.node.id)?.outputs.find((cell) => cell.id === 'result');
           if (output?.error) entry.error = output.error;
-          else if (output?.value !== undefined) entry.text = previewValue(output.value);
+          else if (output?.value !== undefined) entry.text = show(output.value, priorById.get(result.node.id));
         }
       } catch (error) {
         entry.error = error instanceof Error ? error.message : String(error);

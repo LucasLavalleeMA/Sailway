@@ -658,6 +658,9 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 .temporary-note { margin: 0 0 8px; color: var(--ink-soft); font-size: 12px; }
 :is(.theme-dark, .theme-honey) .temporary-note { color: var(--t-muted); }
 
+.number-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.number-choice label { display: flex; align-items: center; gap: 4px; }
+
 /* Data import preview. */
 .help-modal.import-dialog { width: min(900px, 100%); color: #202020; font-size: 13px; }
 :is(.theme-dark, .theme-honey) .help-modal.import-dialog { color: var(--t-text); }

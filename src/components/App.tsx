@@ -4,7 +4,8 @@ import { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
 import { cellRowHeight, editLiteralValue, isLiteralCell, setCellRenderLimit, valueRows, valueSize, visibleShape } from '../core/grid';
 import { loadPreferences, savePreferences, type Preferences } from '../prefs';
-import { readAngleMode, writeAngleMode } from '../core/calculator';
+import { readAngleMode, readNumberFormat, writeAngleMode, writeNumberFormat } from '../core/calculator';
+import type { NumberDisplay } from '../core/numberFormat';
 import type { AngleMode } from '../core/angles';
 import type { CellFormat, CellModel, GraphNode, Point, PortRef, VariableFormat, Workspace } from '../core/model';
 import { GraphPanel, GraphView } from './GraphPanel';
@@ -520,6 +521,29 @@ function findDragSnap(workspace: Workspace, drag: DragState, delta: Point): Snap
     };
   }
   return null;
+}
+
+/** How numbers are shown below the line in this project; stored as a NumberFormat(...) line at the top. */
+function NumberChoice({ store, onError }: { store: WorkspaceStore; onError: (error: unknown) => void }) {
+  const current = readNumberFormat(store.text.value);
+  const choose = (next: NumberDisplay) => {
+    try {
+      if (store.parseError.value) throw new Error('Fix the workspace text before changing the number format');
+      const text = writeNumberFormat(store.text.value, next);
+      if (text !== store.text.value && !store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not change the number format');
+    } catch (error) { onError(error); }
+  };
+  return (
+    <div class="number-choice">
+      <label class="rb-select"><select aria-label="Number format" value={current.NumberFormat ?? 'general'} onChange={(event) => choose({ ...current, NumberFormat: event.currentTarget.value === 'general' ? undefined : event.currentTarget.value as NumberDisplay['NumberFormat'] })}>
+        <option value="general">General</option><option value="number">Number</option><option value="percent">Percent</option><option value="scientific">Scientific</option>
+      </select></label>
+      <label>Decimals <input type="number" class="pref-number" min={0} max={12} step={1} placeholder="auto" aria-label="Decimals" value={current.Decimals ?? ''} onChange={(event) => {
+        const raw = event.currentTarget.value.trim();
+        choose({ ...current, Decimals: raw === '' ? undefined : Math.max(0, Math.min(12, Math.round(Number(raw)) || 0)) });
+      }} /></label>
+    </div>
+  );
 }
 
 /** Radians or degrees for this project; stored as an AngleMode(...) line at the top of the file. */
@@ -1749,6 +1773,8 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
             <div class="scratch-popover scratch-settings">
               <div class="scratch-heading">Angle unit</div>
               <AngleChoice store={store} name="angle-scratch" onError={fail} />
+              <div class="scratch-heading">Number format</div>
+              <NumberChoice store={store} onError={fail} />
               <div class="scratch-heading">Theme</div>
               <label class="rb-select"><select aria-label="Theme" value={prefs.value.theme} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
                 <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option><option value="honey">Honey</option>
@@ -2483,6 +2509,9 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
               <p class="pref-note">Saved in the workspace file as an <code>AngleMode("…")</code> line at the top. You can also call it again further down to switch units for the lines after it.</p>
               <div class="pref-title">Angle unit</div>
               <AngleChoice store={store} name="angle-prefs" onError={fail} />
+              <div class="pref-title">Number format</div>
+              <NumberChoice store={store} onError={fail} />
+              <p class="pref-note">Saved as a <code>NumberFormat("…", decimals)</code> line at the top. Move it, or call it again, to format only the lines below it. It changes what is shown, not the values.</p>
             </div>
           </section>
         </div>
@@ -2601,6 +2630,10 @@ ColumnWidth(3, 140)`}</code></pre>
           <div class="angle-setting">
             <span>Angles in this project</span>
             <AngleChoice store={store} name="angle-side" onError={fail} />
+          </div>
+          <div class="angle-setting">
+            <span>Numbers in this project</span>
+            <NumberChoice store={store} onError={fail} />
           </div>
           {store.parseError.value && (
             <div class="parse-error" role="alert">

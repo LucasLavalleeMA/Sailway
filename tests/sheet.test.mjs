@@ -668,3 +668,29 @@ test('headers with units in brackets and thousands separators are understood', (
   assert.equal(importer.unreadable(rows, options, columns), 1);
   assert.equal(importer.importDefinitions(rows, options, columns, new Set())[2], 'Count = [1200,"",4,5,6,7]');
 });
+
+const calculator = await bundle('src/core/calculator.ts', 'calculator');
+
+test('number formats change the output panel from the line they are set on', () => {
+  const s = store('a = 2 / 3\nNumberFormat("number", 3)\nb = [a, 2]\nc = a * 3 m\nNumberFormat("percent")\nd = a\ne = a\ne.NumberFormat = "scientific"\nNumberFormat("general")\nf = a\n');
+  const out = s.lineOutputs.value.map((entry) => entry.text);
+  assert.equal(out[0], '0.66666666666667');
+  assert.equal(out[2], '[0.667, 2.000]');
+  assert.equal(out[3], '2.000 m');
+  assert.equal(out[5], '66.7%');
+  assert.equal(out[6], '6.67e-1');
+  assert.equal(out[9], '0.66666666666667');
+  const own = store('ratios = [0.5, 0.25]\nratios.NumberFormat = "number"\n');
+  assert.equal(own.lineOutputs.value[0].text, '[0.50, 0.25]');
+});
+
+test('the project number format is one line at the top, beside the angle unit', () => {
+  const text = 'AngleMode("degrees")\nx = 1\n';
+  const set = calculator.writeNumberFormat(text, { NumberFormat: 'percent', Decimals: 2 });
+  assert.equal(set, 'AngleMode("degrees")\nNumberFormat("percent", 2)\nx = 1\n');
+  assert.deepEqual(calculator.readNumberFormat(set), { NumberFormat: 'percent', Decimals: 2 });
+  assert.equal(calculator.writeNumberFormat(set, {}), text);
+  const first = calculator.writeNumberFormat('x = 1\n', { NumberFormat: 'number' });
+  assert.equal(calculator.readAngleMode(calculator.writeAngleMode(first, 'degrees')), 'degrees');
+  assert.equal(store(first).parseError.value, null);
+});
