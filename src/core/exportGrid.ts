@@ -1,6 +1,7 @@
 import type { CellFormat, VariableFormat, Workspace } from './model';
 import { cellKey } from './cellFormat';
 import { formatNumber, sheetColumns } from './sheet';
+import { isBlank } from './blanks';
 
 /** One cell of the exported sheet: what is shown, its raw value and its decoration. */
 export interface ExportCell {
@@ -26,7 +27,7 @@ export interface ExportGrid {
 }
 
 const plainValue = (value: unknown): number | string | boolean | null => {
-  if (value === undefined || value === null) return null;
+  if (value === undefined || value === null || isBlank(value)) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? value : String(value);
   if (typeof value === 'boolean' || typeof value === 'string') return value;
   return String(value);

@@ -1,6 +1,7 @@
 import { isUnit } from 'mathjs';
 import type { PlotGraph, Workspace } from './model';
 import { valueRows } from './grid';
+import { isBlank } from './blanks';
 
 // Plotly settings follow TinClay, with Sailway's blue as the primary color.
 export const DEFAULT_PLOT_SETTINGS = {
@@ -54,6 +55,9 @@ export function isMatrixPlot(type: string): boolean {
   return ['heatmap', 'contour', 'surface'].includes(type);
 }
 
+/** A number that can be drawn; NaN is a gap in the data and is left undrawn. */
+const isNumber = (value: unknown): value is number => typeof value === 'number' && (Number.isFinite(value) || Number.isNaN(value));
+
 /** Lines with more points than this draw without markers: thousands of markers merge into a thick band. */
 const DENSE_LINE = 1000;
 
@@ -71,7 +75,7 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     const first = rows[0]?.[0];
     if (!isUnit(first)) return rows;
     const unit = first.formatUnits();
-    return rows.map((row) => row.map((value) => isUnit(value) ? value.toNumber(unit) : value));
+    return rows.map((row) => row.map((value) => isUnit(value) ? isBlank(value) ? Number.NaN : value.toNumber(unit) : value));
   };
   const entries = [{ ySymbol: plot.ySymbol, label: plot.ySymbol, color: s.lineColor }, ...(matrix ? [] : plot.series)];
   const ys = entries.map((entry) => get(entry.ySymbol));
@@ -91,7 +95,7 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
   const data = entries.map((entry, i): Record<string, unknown> => {
     const values = flat[i], name = entry.label || entry.ySymbol;
     if (matrix) {
-      if (values.some((v) => typeof v !== 'number' || !Number.isFinite(v))) throw new Error(`Variable ${entry.ySymbol} must contain numeric data for a matrix chart.`);
+      if (!values.every(isNumber)) throw new Error(`Variable ${entry.ySymbol} must contain numeric data for a matrix chart.`);
       if (s.type === 'surface') checkScale(values, s.zScale, 'Z');
       return { type: s.type, z: ys[i], x: (ys[i][0] ?? []).map((_, j) => j + 1), y: ys[i].map((_, j) => j + 1), colorscale: s.colorScale, showscale: s.showColorScale, opacity: s.opacity, ...(s.colorMin !== undefined ? { zmin: s.colorMin, zmax: s.colorMax } : {}) };
     }
@@ -102,7 +106,7 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
       checkScale(frequency, s.barOrientation === 'h' ? s.xScale : s.yScale, 'Count');
       return { type: 'bar', x: s.barOrientation === 'h' ? frequency : labels, y: s.barOrientation === 'h' ? labels : frequency, name, marker: { color: entry.color }, opacity: s.opacity, ...(s.barOrientation === 'h' ? { orientation: 'h' } : {}) };
     }
-    if (values.some((v) => typeof v !== 'number' || !Number.isFinite(v))) throw new Error(`Variable ${entry.ySymbol} must contain numeric data for this chart.`);
+    if (!values.every(isNumber)) throw new Error(`Variable ${entry.ySymbol} must contain numeric data for this chart.`);
     const marker = { color: entry.color, size: s.markerSize, symbol: s.markerSymbol, line: { color: s.markerLineColor, width: s.markerLineWidth } };
     if (s.type === 'histogram') {
       checkScale(values, s.xScale, 'X');
@@ -114,7 +118,7 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     }
     const xv = x ?? values.map((_, j) => j + 1), horizontal = s.type === 'bar' && s.barOrientation === 'h';
     if (xv.length !== values.length) throw new Error(`X and ${entry.ySymbol} must have the same number of values.`);
-    if (!categoryX && xv.some((v) => typeof v !== 'number' || !Number.isFinite(v))) throw new Error(`Variable ${plot.xSymbol} must contain numeric data.`);
+    if (!categoryX && !xv.every(isNumber)) throw new Error(`Variable ${plot.xSymbol} must contain numeric data.`);
     if (!categoryX) checkScale(horizontal ? values : xv, s.xScale, 'X');
     checkScale(horizontal ? xv : values, s.yScale, 'Y');
     if (s.type === 'bar') return { type: 'bar', x: horizontal ? values : xv, y: horizontal ? xv : values, name, marker: { color: entry.color }, opacity: s.opacity, ...(horizontal ? { orientation: 'h' } : {}) };

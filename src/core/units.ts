@@ -1,4 +1,5 @@
 import * as math from 'mathjs';
+import { mayHaveGaps, withBlanks } from './blanks';
 import type { MathNode } from 'mathjs';
 
 /**
@@ -114,9 +115,11 @@ export const UNIT_SCOPE: Record<string, unknown> = { [UNIT_FUNCTION]: (name: str
 export function evaluateWithUnits(formula: string, scope: Record<string, unknown>, variables: Iterable<string>): unknown {
   const tree = math.parse(formula);
   const units = unitSymbols(tree, formula, variables);
-  if (!units.size) return math.evaluate(formula, scope);
-  Object.assign(scope, UNIT_SCOPE);
-  return withUnits(tree, units).compile().evaluate(scope);
+  const gaps = mayHaveGaps(formula);
+  if (!units.size && !gaps) return math.evaluate(formula, scope);
+  if (units.size) Object.assign(scope, UNIT_SCOPE);
+  const body = withUnits(tree, units);
+  return (gaps ? withBlanks(body) : body).compile().evaluate(scope);
 }
 
 /** Is this a typed-in value (numbers, strings, quantities and arrays of them) rather than a calculation? */

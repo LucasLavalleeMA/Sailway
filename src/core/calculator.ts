@@ -1,6 +1,7 @@
 import { CELL_FORMAT_KEYS, applyRangesFormat, cellFormatFromOptions, cellFormatLines, parseRanges, splitArguments as splitCommandArguments } from './cellFormat';
 import type { CellFormat } from './model';
 import { SPREADSHEET_SCOPE } from './spreadsheetFunctions';
+import { mayHaveGaps, withBlanks } from './blanks';
 import { DEGREE_FUNCTIONS, parseAngleModeLine, type AngleMode } from './angles';
 import * as math from 'mathjs';
 import { UNIT_SCOPE, isUnitName, unitSymbols, withUnits } from './units';
@@ -551,9 +552,10 @@ function createCalculatorReader(metadata: Workspace) {
         if (missing) throw new Error(`"${missing}" is not defined`);
         const failed = [...dependencies].find((dependency) => failures.has(dependency));
         if (failed) throw new Error(`dependency "${failed}" failed: ${failures.get(failed)}`);
-        if (units.size) {
-          for (const [key, value] of Object.entries(UNIT_SCOPE)) scope.set(key, value);
-          const body = withUnits(parsed, units);
+        const gaps = mayHaveGaps(expression);
+        if (units.size || gaps) {
+          if (units.size) for (const [key, value] of Object.entries(UNIT_SCOPE)) scope.set(key, value);
+          const body = gaps ? withBlanks(withUnits(parsed, units)) : withUnits(parsed, units);
           (isFunction ? new math.FunctionAssignmentNode(name, parameters, body) : new math.AssignmentNode(new math.SymbolNode(name), body as never)).compile().evaluate(scope);
         } else math.evaluate(isFunction ? `${name}(${parameters.join(',')}) = ${expression}` : `${name} = ${expression}`, scope);
       } catch (error) {

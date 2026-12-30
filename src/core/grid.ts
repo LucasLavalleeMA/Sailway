@@ -1,6 +1,7 @@
 import type { CellModel } from './model';
 import { ArrayNode, evaluate, isArrayNode, parse } from 'mathjs';
 import { isLiteralTree, quantityFormula } from './units';
+import { isBlank } from './blanks';
 
 /** A value's plain array data without copying it (Math.js toArray() deep-clones the whole matrix). Do not mutate. */
 export function valueData(value: unknown): unknown {
@@ -70,6 +71,7 @@ export function entrySource(text: string): string {
 }
 
 function valueSource(value: unknown): string {
+  if (isBlank(value)) return '""';
   if (typeof value === 'number') return String(value);
   if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
   return String(value);

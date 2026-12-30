@@ -1,6 +1,7 @@
 import * as math from 'mathjs';
 import { VECTOR_SCOPE } from './vectorMath';
 import { SOLVER_HELP, SOLVER_SCOPE } from './solvers';
+import { BLANK_SAFE_SCOPE, isBlank } from './blanks';
 
 /** Spreadsheet-style functions (SUM, AVERAGE, STDEV, TRIM, ...) available beside the MATLAB-style ones. */
 type NumericArray = number | NumericArray[];
@@ -34,6 +35,7 @@ function numericValues(args: unknown[]): number[] {
     if (math.isMatrix(value)) add((value as { toArray(): unknown }).toArray());
     else if (Array.isArray(value)) value.forEach(add);
     else if (typeof value === 'number' && Number.isFinite(value)) values.push(value);
+    else if (value === '' || isBlank(value)) return;
     else throw new Error('Spreadsheet functions require finite numeric values.');
   };
   args.forEach(add);
@@ -47,6 +49,7 @@ function roundValue(value: unknown, digits: unknown, mode: 'round' | 'up' | 'dow
   const round = (item: unknown): NumericArray => {
     if (math.isMatrix(item)) return round((item as { toArray(): unknown }).toArray());
     if (Array.isArray(item)) return item.map(round);
+    if (typeof item === 'number' && Number.isNaN(item)) return item;
     if (typeof item !== 'number' || !Number.isFinite(item)) throw new Error('Rounding requires a finite numeric value.');
     if (places > 308) return item;
     if (places < -308) return 0;
@@ -73,7 +76,7 @@ function trim(args: unknown[]): NumericArray {
   return rows ? [(data[0] as NumericArray[]).slice(start - 1, end)] as NumericArray : data.slice(start - 1, end) as NumericArray;
 }
 
-export const SPREADSHEET_SCOPE: Record<string, (...args: never[]) => unknown> = { ...VECTOR_SCOPE };
+export const SPREADSHEET_SCOPE: Record<string, (...args: never[]) => unknown> = { ...VECTOR_SCOPE, ...BLANK_SAFE_SCOPE };
 const put = (name: string, fn: (...args: unknown[]) => unknown) => { SPREADSHEET_SCOPE[name] = fn as never; };
 for (const [name, aggregate] of Object.entries(aggregates)) put(name, (...args) => aggregate(numericValues(args)));
 for (const [alias, target] of Object.entries(aggregateAliases)) SPREADSHEET_SCOPE[alias] = SPREADSHEET_SCOPE[target];
@@ -82,7 +85,7 @@ put('ROUNDUP', (...args) => roundValue(args[0], args[1] ?? 0, 'up'));
 put('ROUNDDOWN', (...args) => roundValue(args[0], args[1] ?? 0, 'down'));
 put('TRIM', (...args) => trim(args));
 put('PI', (...args) => { if (args.length) throw new Error('PI takes no arguments.'); return Math.PI; });
-const m = { ...(math as unknown as Record<string, (...args: unknown[]) => unknown>), ...(VECTOR_SCOPE as unknown as Record<string, (...args: unknown[]) => unknown>) };
+const m = { ...(math as unknown as Record<string, (...args: unknown[]) => unknown>), ...(VECTOR_SCOPE as unknown as Record<string, (...args: unknown[]) => unknown>), ...(BLANK_SAFE_SCOPE as unknown as Record<string, (...args: unknown[]) => unknown>) };
 for (const [alias, target] of Object.entries({ ABS: 'abs', SQRT: 'sqrt', POWER: 'dotPow', MOD: 'mod', EXP: 'exp', LN: 'log', LOG10: 'log10', SIN: 'sin', COS: 'cos', TAN: 'tan', ASIN: 'asin', ACOS: 'acos', ATAN: 'atan', MATSUM: 'sum', MATMEAN: 'mean' })) {
   SPREADSHEET_SCOPE[alias] = m[target] as never;
 }

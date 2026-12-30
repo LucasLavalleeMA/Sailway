@@ -67,6 +67,14 @@ the units (`0.5 * 3 kg * (15 m/s)^2` is `337.5 J`), and `v to km/h` converts.
 A variable may share a unit's name. Then `2t` (one letter glued to the number) and `0.5 m v^2` mean the
 variable, while `3 m` and `3m/s` mean the unit. Write `2 * m` when you mean the variable.
 
+## Blank cells
+
+`""` in a list of numbers is a blank, as left by a gap in a CSV file or a cleared sheet cell:
+`v = [2, "", 6]`. Arithmetic keeps it blank (`v * 2` is `4`, blank, `12`), and `mean`, `sum`, `std`,
+`min`, `max`, `median`, `AVERAGE`, `COUNT`, the curve fits and graphs leave it out. A blank shows as
+`NaN` in text output and as an empty cell in the sheet, so a `0/0` also shows as empty there. In a
+list of words, `""` stays an empty word.
+
 ## Angle mode
 
 Trigonometry uses radians unless the file says otherwise. A line at the top of the file switches the

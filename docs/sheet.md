@@ -26,7 +26,7 @@ row on top and its values below. Blocks can sit anywhere on the grid and never o
 - Select several blocks and drag one to move them together.
 - Drop a name on another block's name to swap the two, if both still fit.
 - Drag the arrow in a block's bottom right corner to resize. If the existing numbers form an arithmetic sequence, growing the
-  block continues it; otherwise new cells are zero. A preview shows what will be lost or kept.
+  block continues it; otherwise new cells are blank. A preview shows what will be lost or kept.
 - Drag a column letter's right edge to set the column width; double-click it to reset.
 
 Positions are saved as `x.Column` and `x.Row` lines, so layouts are part of the script.

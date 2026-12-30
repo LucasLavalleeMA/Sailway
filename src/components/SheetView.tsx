@@ -9,9 +9,10 @@ import type { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
 import {
   cellText, clearBlock, columnIndexFromLetters, columnLetter, entryFormula, entrySource, formatNumber, formatStyle, hasHeaderRow,
-  isFormulaEntry, isValueText, parseClipboard, sanitizeName, sheetColumns, symbolFromLabel, writeBlock, type SheetColumn,
+  GAP, isFormulaEntry, isValueText, parseClipboard, sanitizeName, sheetColumns, symbolFromLabel, writeBlock, type SheetColumn,
 } from '../core/sheet';
 import { isUnit } from 'mathjs';
+import { isBlank } from '../core/blanks';
 
 export interface Selection { col: number; row: number; col2: number; row2: number }
 
@@ -258,7 +259,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     } else if (isValueText(text) || QUOTED.test(text)) {
       name = sanitizeName('v', used, 'v');
       headerRow = Math.max(0, r - 1);
-      const items = r - headerRow > 1 ? ['0', entrySource(text)] : [entrySource(text)];
+      const items = r - headerRow > 1 ? [GAP, entrySource(text)] : [entrySource(text)];
       definitions.push(`${name} = ${items.length === 1 ? items[0] : `[${items.join(',')}]`}`);
     } else if (IDENT.test(text)) {
       if (used.has(text)) throw new Error(`"${text}" is already a variable`);
@@ -431,7 +432,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
           const name = !create.label ? sanitizeName('v', used, 'v') : plain ? create.label : symbolFromLabel(create.label, used);
           const headerRow = header ? r0 : Math.max(0, r0 - 1);
           const lead = header ? 0 : Math.max(0, r0 - headerRow - 1);
-          const items = [...Array<string>(lead).fill('0'), ...create.items.map(entrySource)];
+          const items = [...Array<string>(lead).fill(GAP), ...create.items.map(entrySource)];
           createVariables([
             `${name} = ${items.length === 1 ? items[0] : `[${items.join(',')}]`}`,
             ...(create.label && name !== create.label ? [`${name}.name = ${JSON.stringify(create.label)}`] : []),
@@ -821,7 +822,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         const value = info.ext ? undefined : column.values[info.dr];
         const align = column.format?.HorizontalAlignment ?? (typeof value === 'number' || isUnit(value) ? 'right' : 'left');
         // A typed-in quantity reads as it was entered rather than rescaled (15000 m, not 15 km).
-        const text = isUnit(value) && column.sources ? column.sources[info.dr] : formatNumber(value, column.format);
+        const text = isUnit(value) && !isBlank(value) && column.sources ? column.sources[info.dr] : formatNumber(value, column.format);
         const decimalAlign = column.format?.AlignDecimal && typeof value === 'number' && Number.isFinite(value);
         classes.push(align, 'sheet-data');
         if (!column.literal) classes.push('cell-computed');

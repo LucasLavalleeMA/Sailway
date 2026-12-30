@@ -284,10 +284,18 @@ function fminsearch(f: unknown, start: unknown): unknown {
 
 // --- Curve fitting ----------------------------------------------------------------------------
 
-function polyfit(x: unknown, y: unknown, degree: unknown): number[] {
-  const xs = vec(x, 'polyfit: x'), ys = vec(y, 'polyfit: y');
+/** Drops the points where either value is blank (NaN), as measured data often has gaps. */
+function pairs(xs: number[], ys: number[]): [number[], number[]] {
+  if (xs.length !== ys.length) return [xs, ys];
+  const keep = xs.map((value, i) => !Number.isNaN(value) && !Number.isNaN(ys[i]));
+  return [xs.filter((_, i) => keep[i]), ys.filter((_, i) => keep[i])];
+}
+
+export function polyfit(x: unknown, y: unknown, degree: unknown): number[] {
+  const all = [vec(x, 'polyfit: x'), vec(y, 'polyfit: y')];
   const n = num(degree, 'polyfit: the degree');
-  if (xs.length !== ys.length) throw new Error(`polyfit: x has ${xs.length} values but y has ${ys.length}.`);
+  if (all[0].length !== all[1].length) throw new Error(`polyfit: x has ${all[0].length} values but y has ${all[1].length}.`);
+  const [xs, ys] = pairs(all[0], all[1]);
   if (!Number.isInteger(n) || n < 0) throw new Error('polyfit: the degree must be a whole number of at least 0.');
   if (xs.length <= n) throw new Error(`polyfit: a degree ${n} fit needs at least ${n + 1} points.`);
   return lstsq(xs.map((value) => Array.from({ length: n + 1 }, (_, j) => Math.pow(value, n - j))), ys);
@@ -352,7 +360,7 @@ function evaluateModel(fn: Fn, p: number[], x: number[]): number[] {
 /** Levenberg-Marquardt least squares: `lsqcurvefit(f, p0, x, y)` with a model such as f(p, x) = p[1] * exp(p[2] * x). */
 function lsqcurvefit(f: unknown, start: unknown, x: unknown, y: unknown): number[] {
   const fn = resolve(f, 'lsqcurvefit', ['p', 'x']);
-  const xs = vec(x, 'lsqcurvefit: x'), ys = vec(y, 'lsqcurvefit: y');
+  const [xs, ys] = pairs(vec(x, 'lsqcurvefit: x'), vec(y, 'lsqcurvefit: y'));
   if (xs.length !== ys.length) throw new Error(`lsqcurvefit: x has ${xs.length} values but y has ${ys.length}.`);
   let p = vec(start, 'lsqcurvefit: the starting parameters');
   if (xs.length < p.length) throw new Error('lsqcurvefit: there are more parameters than data points.');
@@ -389,7 +397,7 @@ function lsqcurvefit(f: unknown, start: unknown, x: unknown, y: unknown): number
 }
 
 function rsquared(y: unknown, fitted: unknown): number {
-  const ys = vec(y, 'rsquared: y'), fs = vec(fitted, 'rsquared: the fitted values');
+  const [ys, fs] = pairs(vec(y, 'rsquared: y'), vec(fitted, 'rsquared: the fitted values'));
   if (ys.length !== fs.length) throw new Error('rsquared: y and the fitted values must have the same length.');
   const mean = ys.reduce((sum, v) => sum + v, 0) / ys.length;
   const residual = ys.reduce((sum, v, i) => sum + (v - fs[i]) ** 2, 0), total = ys.reduce((sum, v) => sum + (v - mean) ** 2, 0);
@@ -399,7 +407,7 @@ function rsquared(y: unknown, fitted: unknown): number {
 // --- Interpolation and integration -------------------------------------------------------------
 
 function interp1(x: unknown, y: unknown, query: unknown, method: unknown = 'linear'): unknown {
-  const xs = vec(x, 'interp1: x'), ys = vec(y, 'interp1: y');
+  const [xs, ys] = pairs(vec(x, 'interp1: x'), vec(y, 'interp1: y'));
   if (xs.length !== ys.length || xs.length < 2) throw new Error('interp1: x and y need the same length, at least 2.');
   const order = xs.map((_, i) => i).sort((a, b) => xs[a] - xs[b]);
   const sx = order.map((i) => xs[i]), sy = order.map((i) => ys[i]);
@@ -418,9 +426,10 @@ function interp1(x: unknown, y: unknown, query: unknown, method: unknown = 'line
 }
 
 function trapz(first: unknown, second?: unknown): number {
-  const y = vec(second === undefined ? first : second, 'trapz: y');
-  const x = second === undefined ? y.map((_, i) => i) : vec(first, 'trapz: x');
-  if (x.length !== y.length) throw new Error('trapz: x and y must have the same length.');
+  const all = vec(second === undefined ? first : second, 'trapz: y');
+  const at = second === undefined ? all.map((_, i) => i) : vec(first, 'trapz: x');
+  if (at.length !== all.length) throw new Error('trapz: x and y must have the same length.');
+  const [x, y] = pairs(at, all);
   let total = 0;
   for (let i = 1; i < y.length; i++) total += (x[i] - x[i - 1]) * (y[i] + y[i - 1]) / 2;
   return total;
@@ -430,8 +439,15 @@ function cumtrapz(first: unknown, second?: unknown): number[] {
   const y = vec(second === undefined ? first : second, 'cumtrapz: y');
   const x = second === undefined ? y.map((_, i) => i) : vec(first, 'cumtrapz: x');
   if (x.length !== y.length) throw new Error('cumtrapz: x and y must have the same length.');
-  const out = [0];
-  for (let i = 1; i < y.length; i++) out.push(out[i - 1] + (x[i] - x[i - 1]) * (y[i] + y[i - 1]) / 2);
+  const out: number[] = [];
+  let total = 0, last = -1;
+  for (let i = 0; i < y.length; i++) {
+    // A gap stays blank; the area carries on from the point before it.
+    if (Number.isNaN(x[i]) || Number.isNaN(y[i])) { out.push(Number.NaN); continue; }
+    if (last >= 0) total += (x[i] - x[last]) * (y[i] + y[last]) / 2;
+    out.push(total);
+    last = i;
+  }
   return out;
 }
 

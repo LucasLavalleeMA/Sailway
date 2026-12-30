@@ -2,6 +2,7 @@ import * as math from 'mathjs';
 import { format, isUnit } from 'mathjs';
 import type { CellModel, VariableFormat, Workspace } from './model';
 import { entrySource, isLiteralCell, joinSources, literalSources, valueData, valueRows } from './grid';
+import { isBlank } from './blanks';
 
 export { entrySource };
 
@@ -34,6 +35,9 @@ export interface SheetColumn {
   gridCol: number;
   gridRow: number;
 }
+
+/** The formula text of a blank cell. */
+export const GAP = '""';
 
 export function columnLetter(index: number): string {
   let n = index, out = '';
@@ -108,7 +112,7 @@ export function sheetColumns(workspace: Workspace): SheetColumn[] {
 }
 
 export function formatValue(value: unknown): string {
-  if (value === undefined || value === null) return '';
+  if (value === undefined || value === null || isBlank(value)) return '';
   if (typeof value === 'number') return format(value, { precision: 10 });
   if (typeof value === 'string') return value;
   try { return format(value as never, { precision: 10 }); } catch { return String(value); }
@@ -116,6 +120,7 @@ export function formatValue(value: unknown): string {
 
 /** What a user sees when editing: raw strings, numbers at full precision. */
 export function rawValue(value: unknown): string {
+  if (isBlank(value)) return '';
   if (typeof value === 'number') return String(value);
   // A string that would read back as a number or quantity keeps its quotes.
   if (typeof value === 'string') return entrySource(value) === JSON.stringify(value.trim()) ? value : JSON.stringify(value);
@@ -125,7 +130,7 @@ export function rawValue(value: unknown): string {
 /** The text to edit for one data row of a column. */
 export function cellText(column: SheetColumn, row: number): string {
   const value = column.values[row];
-  return isUnit(value) && column.sources?.[row] !== undefined ? column.sources[row] : rawValue(value);
+  return isUnit(value) && !isBlank(value) && column.sources?.[row] !== undefined ? column.sources[row] : rawValue(value);
 }
 
 /**
@@ -190,7 +195,7 @@ export function writeBlock(columns: SheetColumn[], startColumn: number, startRow
     const rows = first.cell.value === undefined ? [] : literalSources(first.cell.formula, first.cell.value).map((row) => [...row]);
     for (let r = 0; r < block.length; r++) {
       const rowIndex = startRow + r;
-      while (rows.length <= rowIndex) rows.push(Array(width).fill('0'));
+      while (rows.length <= rowIndex) rows.push(Array(width).fill(GAP));
       for (const column of cols) {
         const blockColumn = columns.indexOf(column) - startColumn;
         const text = block[r][blockColumn];
@@ -203,7 +208,7 @@ export function writeBlock(columns: SheetColumn[], startColumn: number, startRow
   return result;
 }
 
-/** Clear a range: truncate trailing rows when the range reaches the end, otherwise zero the cells. */
+/** Clear a range: truncate trailing rows when the range reaches the end, otherwise blank the cells. */
 export function clearBlock(columns: SheetColumn[], startColumn: number, endColumn: number, startRow: number, endRow: number): Map<string, string> {
   const result = new Map<string, string>();
   const nodeIds = new Set(columns.slice(startColumn, endColumn + 1).map((column) => column.nodeId));
@@ -220,7 +225,8 @@ export function clearBlock(columns: SheetColumn[], startColumn: number, endColum
       result.set(nodeId, joinSources(kept, first.shape));
       continue;
     }
-    for (let r = startRow; r <= Math.min(endRow, rows.length - 1); r++) for (const column of touched) rows[r][column.sub] = '0';
+    const empty = first.shape === 'scalar' ? '0' : GAP;
+    for (let r = startRow; r <= Math.min(endRow, rows.length - 1); r++) for (const column of touched) rows[r][column.sub] = empty;
     result.set(nodeId, joinSources(rows, first.shape));
   }
   return result;
@@ -302,7 +308,7 @@ export function csvToDefinitions(rows: string[][], usedNames: Set<string>): stri
 export function resizeLiteral(value: unknown, rows: number, cols: number, formula?: string): string {
   const existing = valueRows(value);
   const sources = literalSources(formula, value);
-  // New cells continue an arithmetic sequence of at least two numbers in their row or column, else are 0.
+  // New cells continue an arithmetic sequence of at least two numbers in their row or column, else are blank.
   const sequence = (items: unknown[], index: number): number | undefined => {
     const known = items.filter((item) => item !== undefined);
     if (known.length < 2 || !known.every((item) => typeof item === 'number' && Number.isFinite(item))) return undefined;
@@ -314,9 +320,9 @@ export function resizeLiteral(value: unknown, rows: number, cols: number, formul
   const grid = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => {
     const old = sources[r]?.[c];
     if (old !== undefined) return old;
-    if (r >= existing.length && c < (existing[0]?.length ?? 0)) return String(sequence(existing.map((row) => row[c]), r) ?? 0);
-    if (c >= (existing[0]?.length ?? 0) && r < existing.length) return String(sequence(existing[r], c) ?? 0);
-    return '0';
+    const next = r >= existing.length && c < (existing[0]?.length ?? 0) ? sequence(existing.map((row) => row[c]), r)
+      : c >= (existing[0]?.length ?? 0) && r < existing.length ? sequence(existing[r], c) : undefined;
+    return next === undefined ? GAP : String(next);
   }));
   if (cols === 1) return joinSources(grid, rows === 1 ? 'scalar' : 'vector');
   return joinSources(grid, 'matrix');

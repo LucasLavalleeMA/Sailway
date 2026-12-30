@@ -23,6 +23,8 @@
 
 ### Fixed
 
+- Blank cells in data stay blank through calculations and are left out of sums, averages, fits and
+  graphs, instead of turning into zero or breaking `AVERAGE`.
 - Typing a new name in the box beside the formula bar renames the variable instead of jumping to the
   last column.
 - A selected value shows only itself in the formula bar, and the resize arrow is visible again.

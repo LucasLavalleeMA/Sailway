@@ -36,7 +36,7 @@ test('writeBlock edits and extends literal columns, refusing computed ones', () 
   const s = store('x = [1, 2, 3]\ny = x * 2\n');
   const cols = sheet.sheetColumns(s.workspace.value);
   assert.equal([...sheet.writeBlock(cols, 0, 1, [['9']]).values()][0], '[1,9,3]');
-  assert.equal([...sheet.writeBlock(cols, 0, 4, [['7']]).values()][0], '[1,2,3,0,7]');
+  assert.equal([...sheet.writeBlock(cols, 0, 4, [['7']]).values()][0], '[1,2,3,"",7]');
   assert.throws(() => sheet.writeBlock(cols, 1, 0, [['1']]), /computed/);
 });
 
@@ -110,7 +110,7 @@ test('formatting is stored as MATLAB-style property lines and survives round tri
 
 test('resizeLiteral adds rows and columns', () => {
   assert.equal(sheet.resizeLiteral([1, 2], 3, 1), '[1,2,3]');
-  assert.equal(sheet.resizeLiteral([7, 2], 2, 2), '[[7,0],[2,0]]');
+  assert.equal(sheet.resizeLiteral([7, 2], 2, 2), '[[7,""],[2,""]]');
   assert.equal(sheet.resizeLiteral(5, 1, 1), '5');
 });
 
@@ -220,8 +220,8 @@ test('cell formats round-trip through Format lines', () => {
 
 test('resizeLiteral continues arithmetic sequences', () => {
   assert.equal(sheet.resizeLiteral([1, 2, 3], 5, 1), '[1,2,3,4,5]');
-  assert.equal(sheet.resizeLiteral([1, 4, 9], 4, 1), '[1,4,9,0]');
-  assert.equal(sheet.resizeLiteral(5, 3, 1), '[5,0,0]');
+  assert.equal(sheet.resizeLiteral([1, 4, 9], 4, 1), '[1,4,9,""]');
+  assert.equal(sheet.resizeLiteral(5, 3, 1), '[5,"",""]');
 });
 
 const templates = await bundle('src/core/templates.ts', 'templates');
@@ -522,4 +522,37 @@ test('pasted blocks with a header row are recognised', () => {
   assert.equal(sheet.hasHeaderRow([['Time (s)', 'Speed'], ['1', '3m/s']]), true);
   assert.equal(sheet.hasHeaderRow([['1', '2'], ['3', '4']]), false);
   assert.equal(sheet.hasHeaderRow([['alice'], ['bob']]), false);
+});
+
+test('blank cells stay blank and are left out of statistics', () => {
+  const s = store('v = [2, "", 6]\nd = v * 2\na = AVERAGE(v)\nm = mean(v)\nt = sum(v)\nn = COUNT(v)\nr = cumsum(v)\nhi = max(v)\nw = ["a", "", "c"]\nq = [15 m/s, "", 5 m/s]\nqm = mean(q)\ng = [[1, "a"], ["", ""], [3, "c"]]\n');
+  assert.equal(s.parseError.value, null);
+  const output = (line) => s.lineOutputs.value[line].text;
+  assert.equal(output(1), '[4, NaN, 12]');
+  assert.equal(output(2), '4');
+  assert.equal(output(3), '4');
+  assert.equal(output(4), '8');
+  assert.equal(output(5), '2');
+  assert.equal(output(6), '[2, NaN, 8]');
+  assert.equal(output(7), '6');
+  assert.equal(output(10), '10 m / s');
+  const cols = sheet.sheetColumns(s.workspace.value);
+  const values = (name, sub = 0) => cols.filter((c) => c.name === name)[sub];
+  assert.equal(sheet.cellText(values('v'), 1), '');
+  assert.equal(sheet.cellText(values('d'), 1), '');
+  assert.equal(sheet.cellText(values('q'), 1), '');
+  assert.equal(sheet.cellText(values('w'), 1), '');
+  assert.equal(values('g', 1).values[1], '');
+  assert.equal(sheet.toCsv([values('v'), values('d')]), 'v,d\n2,4\n,\n6,12\n');
+  // Clearing a middle cell blanks it instead of writing a zero.
+  assert.equal([...sheet.clearBlock([values('v')], 0, 0, 0, 0).values()][0], '["","",6]');
+});
+
+test('statistics by matrix dimension and fits skip blank cells', () => {
+  const s = store('M = [[1, 2], ["", 4], [5, ""]]\nc = mean(M, 1)\nr = sum(M, 2)\nx = [1, 2, "", 4]\ny = [3, 5, 100, 9]\np = polyfit(x, y, 1)\n');
+  assert.equal(s.parseError.value, null);
+  assert.equal(s.lineOutputs.value[1].text, '[3, 3]');
+  assert.equal(s.lineOutputs.value[2].text, '[3, 4, 5]');
+  const p = sheet.sheetColumns(s.workspace.value).find((c) => c.name === 'p').values;
+  assert.ok(Math.abs(p[0] - 2) < 1e-9 && Math.abs(p[1] - 1) < 1e-9);
 });
