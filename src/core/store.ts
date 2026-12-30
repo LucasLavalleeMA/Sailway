@@ -108,6 +108,11 @@ export class WorkspaceStore {
     this.savedTexts.value = new Map(this.savedTexts.value).set(documentId, text);
   }
 
+  /** The text as last saved or opened, for the current document. */
+  get savedText(): string | undefined {
+    return this.savedTexts.value.get(this.documentId.value);
+  }
+
   get hasUnsavedChanges(): boolean {
     // Pending geometry changes update the workspace even when source text is invalid.
     void this.workspace.value;

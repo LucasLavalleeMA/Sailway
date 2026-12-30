@@ -2,6 +2,7 @@ use std::{
   path::{Path, PathBuf},
   time::UNIX_EPOCH,
 };
+use tauri::Manager;
 
 #[derive(serde::Serialize)]
 struct WorkspaceFile {
@@ -144,6 +145,80 @@ fn write_export_file(path: String, data: String) -> Result<(), String> {
   std::fs::write(&path, bytes).map_err(|error| error.to_string())
 }
 
+/// True when started from the "Sailway Scratchpad" shortcut.
+fn scratchpad_requested() -> bool {
+  std::env::args_os().skip(1).any(|arg| arg == "--scratchpad")
+}
+
+#[tauri::command]
+fn launched_as_scratchpad() -> bool {
+  scratchpad_requested()
+}
+
+/// Grows the compact scratchpad window into the full app.
+#[tauri::command]
+fn expand_window(window: tauri::WebviewWindow) -> Result<(), String> {
+  window.set_title("Sailway").map_err(|error| error.to_string())?;
+  if !window.is_maximized().map_err(|error| error.to_string())? {
+    window
+      .set_size(tauri::LogicalSize::new(1280.0, 900.0))
+      .map_err(|error| error.to_string())?;
+    window.center().map_err(|error| error.to_string())?;
+  }
+  Ok(())
+}
+
+fn temporary_folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let folder = app
+    .path()
+    .app_data_dir()
+    .map_err(|error| error.to_string())?
+    .join("New workspaces");
+  std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+  Ok(folder)
+}
+
+/// Only the names the app itself gives temporary workspaces, so nothing outside the folder can be touched.
+fn is_temporary_name(name: &str) -> bool {
+  name
+    .strip_prefix("New workspace ")
+    .and_then(|rest| rest.strip_suffix(".sail"))
+    .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Writes the disk copy of a temporary workspace, or removes it when there is no content.
+#[tauri::command]
+fn write_temporary_workspace(app: tauri::AppHandle, name: String, content: Option<String>) -> Result<(), String> {
+  if !is_temporary_name(&name) {
+    return Err("Unexpected temporary workspace name.".into());
+  }
+  let path = temporary_folder(&app)?.join(name);
+  match content {
+    Some(content) => std::fs::write(path, content).map_err(|error| error.to_string()),
+    None => match std::fs::remove_file(path) {
+      Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+      _ => Ok(()),
+    },
+  }
+}
+
+#[tauri::command]
+fn show_temporary_folder(app: tauri::AppHandle) -> Result<(), String> {
+  let folder = temporary_folder(&app)?;
+  let opener = if cfg!(windows) {
+    "explorer"
+  } else if cfg!(target_os = "macos") {
+    "open"
+  } else {
+    "xdg-open"
+  };
+  std::process::Command::new(opener)
+    .arg(folder)
+    .spawn()
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -152,10 +227,21 @@ pub fn run() {
       read_workspace_file,
       write_workspace_file,
       read_data_file,
-      write_export_file
+      write_export_file,
+      launched_as_scratchpad,
+      expand_window,
+      write_temporary_workspace,
+      show_temporary_folder
     ])
     .plugin(tauri_plugin_dialog::init())
     .setup(|app| {
+      if scratchpad_requested() {
+        if let Some(window) = app.get_webview_window("main") {
+          window.set_title("Sailway Scratchpad")?;
+          window.set_size(tauri::LogicalSize::new(680.0, 480.0))?;
+          window.center()?;
+        }
+      }
       if cfg!(debug_assertions) {
         app.handle().plugin(
           tauri_plugin_log::Builder::default()

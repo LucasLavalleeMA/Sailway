@@ -14,9 +14,11 @@ import { latexToExpression } from '../matrixLatex';
 import { saveExport } from '../exportFile';
 import { pickDataFile, readLinked, readRows } from '../dataFiles';
 import { linkColumns, linkedVariables, refreshLinks, tableFromRows, type Table } from '../core/linkedData';
-import { startupWorkspace } from '../desktop';
+import { isDesktop, showTemporaryFolder, startupWorkspace } from '../desktop';
+import { endSession, listTemporary, newSlot, PROJECT_SLOT, readRecord, recordLabel, removeRecord, writeRecord, type RecordPatch, type WorkspaceRecord } from '../session';
+import type { DocumentMeta, OpenDocument, Shell } from './shell';
 import { type Template } from '../core/templates';
-import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, rememberFile, writeRecentFiles, type RecentFile } from '../recentFiles';
+import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, relativeTime, rememberFile, sortRecent, writeRecentFiles, type RecentFile } from '../recentFiles';
 import { SheetView, sheetSelection, type SheetActions } from './SheetView';
 import { TABLE_STYLES, cellFormatStyle, cellKey, formatSelection, formatTableSelection, type TableStyle } from '../core/cellFormat';
 import { csvToDefinitions, formatNumber, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
@@ -41,16 +43,19 @@ const PANE_ICONS: Record<PaneId, string> = { home: 'home', text: 'text', nodes: 
 interface PaneState { order: PaneId[]; selected: PaneId[]; pinned: PaneId[] }
 function loadPanes(): PaneState {
   const startOnHome = loadPreferences().startOnHome;
-  const fallback: PaneState = { order: ['home', 'text', 'nodes', 'sheet', 'graph', 'help', 'prefs'], selected: startOnHome ? ['home'] : ['nodes', 'sheet'], pinned: [] };
+  const fallback: PaneState = { order: ['home', 'text', 'nodes', 'sheet', 'graph', 'help', 'prefs'], selected: startOnHome ? ['home'] : ['text', 'sheet'], pinned: [] };
   try {
     const raw = JSON.parse(localStorage.getItem(PANE_KEY) ?? 'null') as Partial<PaneState> | null;
     const valid = (list: unknown): PaneId[] => Array.isArray(list) ? list.filter((id): id is PaneId => id in PANE_LABELS) : [];
     if (!raw) return fallback;
     const order = valid(raw.order);
     for (const id of fallback.order) if (!order.includes(id)) order.unshift(id);
-    // Home is the page the app opens to (unless turned off in Preferences); pinned panes stay where they were.
-    const selected = startOnHome ? ['home' as PaneId] : valid(raw.selected).filter((id) => !TRANSIENT.includes(id));
-    return { order, selected, pinned: valid(raw.pinned).filter((id) => !TRANSIENT.includes(id)) };
+    // Home is the page the app opens to unless turned off in Preferences; then it is left out even if it
+    // was on screen or pinned when the app was last closed.
+    const restorable = (id: PaneId) => !TRANSIENT.includes(id) && (startOnHome || id !== 'home');
+    const kept = valid(raw.selected).filter(restorable);
+    const selected: PaneId[] = startOnHome ? ['home'] : kept.length ? kept : ['text', 'sheet'];
+    return { order, selected, pinned: valid(raw.pinned).filter(restorable) };
   } catch { return fallback; }
 }
 const initialPanes = loadPanes();
@@ -66,7 +71,6 @@ function loadWeights(): Record<string, number> {
   return { ...DEFAULT_WEIGHTS };
 }
 
-const DRAFT_KEY = 'sailway:draft';
 const APP_VERSION = __APP_VERSION__;
 
 declare global {
@@ -533,18 +537,11 @@ function AngleChoice({ store, name, onError }: { store: WorkspaceStore; name: st
 }
 
 
-function App() {
-  const storeRef = useRef<WorkspaceStore | null>(null);
-  if (!storeRef.current) {
-    storeRef.current = new WorkspaceStore({ nodes: [], wires: [], groups: [] });
-    let draft: string | null = null;
-    try { draft = window.localStorage.getItem(DRAFT_KEY); } catch { /* storage unavailable */ }
-    storeRef.current.replaceFromText(draft && draft.trim() ? draft : '\n');
-    storeRef.current.clearHistory();
-    // A restored draft counts as unsaved until the user saves it to a file.
-    storeRef.current.markSaved(draft && draft.trim() ? '\n' : undefined);
-  }
-  const store = storeRef.current;
+function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
+  const store = doc.store;
+  const compact = shell.compact;
+  const settingsOpen = useSignal(false);
+  const menuOpen = useSignal(false);
   const viewport = useSignal<Viewport>(initialViewport);
   const wireDraft = useSignal<WireDraft | null>(null);
   const snapPreview = useSignal<{ nodeId: string; position: Point; targetId: string } | null>(null);
@@ -594,6 +591,7 @@ function App() {
   const isOpen = (id: PaneId) => id === 'graph' ? graphOpen.value : id === 'help' ? helpOpen.value : id === 'prefs' ? prefsOpen.value : true;
   const setOpen = (id: PaneId, open: boolean) => { if (id === 'graph') graphOpen.value = open; else if (id === 'help') helpOpen.value = open; else if (id === 'prefs') prefsOpen.value = open; };
   const visiblePanes = (): PaneId[] => {
+    if (compact) return ['text'];
     const shown = paneOrder.value.filter((id) => (!TRANSIENT.includes(id) || isOpen(id)) && (paneSelected.value.includes(id) || panePinned.value.includes(id)));
     const list: PaneId[] = shown.length ? shown : ['nodes'];
     return list;
@@ -644,6 +642,7 @@ function App() {
     localStorage.setItem(WEIGHT_KEY, JSON.stringify(paneWeights.value));
   };
   useEffect(() => {
+    if (compact) return;
     localStorage.setItem(PANE_KEY, JSON.stringify({ order: paneOrder.value, selected: paneSelected.value, pinned: panePinned.value }));
   }, [paneOrder.value, paneSelected.value, panePinned.value]);
   const operationError = useSignal('');
@@ -654,7 +653,60 @@ function App() {
     const timer = window.setTimeout(() => { notice.value = ''; }, 6000);
     return () => window.clearTimeout(timer);
   }, [notice.value]);
-  const files = useSignal(new Map<number, { name: string; handle: FileSystemFileHandle | null }>([[0, { name: 'workspace.sail', handle: null }]]));
+  const files = useSignal(doc.files);
+  const temporary = useSignal<WorkspaceRecord[]>(listTemporary());
+  const storedHandles = useRef(new Map<string, FileSystemFileHandle>());
+
+  /** Fresh gives each new document its own temporary workspace; Project keeps reusing one. */
+  const startupMode = () => (shell.scratchpad ? 'fresh' : prefs.value.startup);
+  const nextSlot = () => (startupMode() === 'project' ? PROJECT_SLOT : newSlot());
+  const currentMeta = (): DocumentMeta => files.value.get(store.documentId.value) ?? { slot: nextSlot(), name: null, hasFile: false, handle: null };
+  const setMeta = (meta: DocumentMeta, documentId = store.documentId.value) => { files.value = new Map(files.value).set(documentId, meta); };
+  const documentName = () => {
+    const meta = currentMeta();
+    if (meta.name) return meta.name;
+    if (meta.slot === PROJECT_SLOT) return 'workspace.sail';
+    return recordLabel({ n: temporary.value.find((item) => item.id === meta.slot)?.n ?? 0, name: null });
+  };
+  /** A blank new workspace has nothing to lose, whatever the history says. */
+  const isModified = () => store.hasUnsavedChanges && (currentMeta().hasFile || store.text.value.trim() !== '');
+
+  /** Writes the open document to its slot so closing or reloading never loses work. */
+  const persist = () => {
+    const meta = files.peek().get(store.documentId.peek());
+    if (!meta) return;
+    doc.files = files.peek();
+    if (meta.slot !== doc.slot) { const from = doc.slot; doc.slot = meta.slot; shell.moveSlot(from, meta.slot); }
+    writeRecord(meta.slot, { text: store.text.peek(), saved: store.savedText ?? '\n', name: meta.name, hasFile: meta.hasFile });
+    if (meta.handle && storedHandles.current.get(meta.slot) !== meta.handle) {
+      storedHandles.current.set(meta.slot, meta.handle);
+      void putHandle(`ws:${meta.slot}`, meta.handle).catch(() => { /* the file has to be picked again */ });
+    }
+    temporary.value = listTemporary();
+  };
+
+  // After a reload or restart, reconnect the file this workspace belongs to.
+  useEffect(() => {
+    const documentId = store.documentId.peek();
+    const meta = files.peek().get(documentId);
+    if (!meta?.hasFile || meta.handle) return;
+    void (async () => {
+      try {
+        const handle = await getHandle(`ws:${meta.slot}`);
+        if (!handle) return;
+        storedHandles.current.set(meta.slot, handle);
+        setMeta({ ...meta, handle }, documentId);
+        // With nothing unsaved, show the file as it is now rather than as it was when last open.
+        const granting = handle as FileSystemFileHandle & { queryPermission?(options: object): Promise<string> };
+        if (await granting.queryPermission?.({ mode: 'read' }) !== 'granted') return;
+        const text = await (await handle.getFile()).text();
+        if (store.documentId.peek() !== documentId || store.hasUnsavedChanges || text === store.text.peek()) return;
+        store.replaceFromText(text);
+        store.clearHistory();
+        store.markSaved();
+      } catch { /* the file moved or is not readable: keep the stored copy */ }
+    })();
+  }, []);
   const paneWeights = useSignal<Record<string, number>>(loadWeights());
   const dividerState = useRef<{ left: PaneId; right: PaneId; startX: number; l: number; r: number } | null>(null);
   const outputWidth = useSignal(140);
@@ -713,7 +765,9 @@ function App() {
       }
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!store.hasUnsavedChanges && !hasDrafts()) return;
+      persist();
+      // Fresh workspaces are kept in the temporary folder, so there is nothing to warn about.
+      if (startupMode() === 'fresh' || (!isModified() && !hasDrafts())) return;
       event.preventDefault();
       event.returnValue = 'You have unsaved changes.';
     };
@@ -800,6 +854,12 @@ function App() {
     setCellRenderLimit(next.nodeCellLimit);
     // Node heights depend on how many cells they draw, so lay the nodes out again (the text is unchanged).
     if (relayout && !store.parseError.value) store.replaceFromText(store.text.value);
+  };
+
+  const setCellLimit = (input: HTMLInputElement) => {
+    const value = Math.round(Number(input.value));
+    if (Number.isFinite(value) && value >= 1 && value <= 10000) setPreferences({ ...prefs.value, nodeCellLimit: value });
+    else input.value = String(prefs.value.nodeCellLimit);
   };
 
   const selectedNodeIds = (): string[] => {
@@ -1373,15 +1433,39 @@ function App() {
     updateRecents(recents.value.filter((item) => item.id !== file.id));
     try { await deleteHandle(file.id); } catch { /* ignore */ }
   };
-  /** Run an action that replaces the document, asking first when there are unsaved changes. */
+  /**
+   * Run an action that replaces the document, asking first when work would be lost. A Fresh workspace that
+   * was never a file stays in the temporary folder, so it needs no question.
+   */
   const guard = (run: () => void | Promise<void>) => {
-    if (!store.hasUnsavedChanges && !hasDrafts()) { void run(); return; }
+    persist();
+    const kept = startupMode() === 'fresh' && !currentMeta().hasFile;
+    if (!hasDrafts() && (kept || !isModified())) { void run(); return; }
     pending.value = { run };
   };
+  /** The scratchpad keeps what is open and puts the next document in a tab of its own. */
+  const openInTab = (patch: RecordPatch, handle: FileSystemFileHandle | null) => {
+    persist();
+    const slot = newSlot();
+    writeRecord(slot, patch);
+    const meta = currentMeta();
+    const unused = !meta.hasFile && meta.name === null && !store.text.peek().trim() ? meta.slot : null;
+    void (handle ? putHandle(`ws:${slot}`, handle) : Promise.resolve()).finally(() => {
+      shell.openTab(slot);
+      // An untouched empty tab is replaced rather than left behind.
+      if (unused) shell.closeTab(unused);
+    });
+  };
   const loadDocument = (text: string, name: string, handle: FileSystemFileHandle | null, modified?: number) => {
+    if (compact) {
+      openInTab({ text, saved: text, name, hasFile: true }, handle);
+      void rememberDocument(name, handle, modified);
+      return;
+    }
+    const slot = nextSlot();
     store.loadFromText(text);
-    store.markSaved(text);
-    files.value = new Map(files.value).set(store.documentId.value, { name, handle });
+    store.markSaved();
+    setMeta({ slot, name, handle, hasFile: true });
     clearDrafts();
     operationError.value = '';
     leaveHome();
@@ -1390,7 +1474,8 @@ function App() {
   const openFile = async (file: File, handle: FileSystemFileHandle | null = null) => {
     try {
       const text = await file.text();
-      guard(() => loadDocument(text, file.name, handle, file.lastModified));
+      if (compact) loadDocument(text, file.name, handle, file.lastModified);
+      else guard(() => loadDocument(text, file.name, handle, file.lastModified));
     } catch (error) {
       operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -1407,32 +1492,66 @@ function App() {
         throw error;
       }
       const text = await picked.text();
-      guard(() => loadDocument(text, picked.name, handle, picked.lastModified));
+      if (compact) loadDocument(text, picked.name, handle, picked.lastModified);
+      else guard(() => loadDocument(text, picked.name, handle, picked.lastModified));
     } catch (error) {
       operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
   const openTemplate = (template: Template) => guard(() => {
+    const slot = nextSlot();
     store.loadFromText(template.text);
-    files.value = new Map(files.value).set(store.documentId.value, { name: `Untitled - ${template.title}.sail`, handle: null });
+    // An untouched template is not a change, so it is never asked about or kept.
+    store.markSaved();
+    setMeta({ slot, name: `Untitled - ${template.title}.sail`, handle: null, hasFile: false });
     clearDrafts();
     operationError.value = '';
     paneSelected.value = ['text', 'sheet'];
   });
 
-  const newWorkspace = () => guard(() => {
+  const blankWorkspace = () => {
+    const slot = nextSlot();
     leaveHome();
     store.loadFromText('\n');
     store.markSaved();
-    files.value = new Map(files.value).set(store.documentId.value, { name: 'workspace.sail', handle: null });
+    setMeta({ slot, name: null, handle: null, hasFile: false });
     clearDrafts();
     operationError.value = '';
-  });
+  };
+  const newWorkspace = () => {
+    if (compact) { persist(); shell.openTab(newSlot()); return; }
+    guard(blankWorkspace);
+  };
+
+  /** Open a workspace from the temporary folder. */
+  const openTemporary = (record: WorkspaceRecord) => {
+    if (compact) { persist(); shell.openTab(record.id); return; }
+    if (record.id === currentMeta().slot) { leaveHome(); return; }
+    guard(() => {
+      const latest = readRecord(record.id) ?? record;
+      const slot = startupMode() === 'project' ? PROJECT_SLOT : latest.id;
+      leaveHome();
+      store.loadFromText(latest.text);
+      store.markSaved(latest.saved);
+      setMeta({ slot, name: latest.name, hasFile: latest.hasFile, handle: null });
+      if (latest.hasFile) void getHandle(`ws:${latest.id}`).then((handle) => { if (handle) setMeta({ slot, name: latest.name, hasFile: true, handle }); });
+      clearDrafts();
+      operationError.value = '';
+    });
+  };
+  const deleteTemporary = (record: WorkspaceRecord) => {
+    if (record.id === currentMeta().slot) { blankWorkspace(); persist(); }
+    else shell.closeTab(record.id);
+    removeRecord(record.id);
+    temporary.value = listTemporary();
+  };
 
   // The installed app can be started by double-clicking a .sail file.
   useEffect(() => {
     void startupWorkspace().then(async (handle) => {
-      if (!handle) return;
+      // A reload must not reopen the file over what has been edited since.
+      if (!handle || sessionStorage.getItem('sailway:opened-argument') === handle.path) return;
+      sessionStorage.setItem('sailway:opened-argument', handle.path);
       try { await openFile(await handle.getFile(), handle as unknown as FileSystemFileHandle); } catch (error) { operationError.value = `Could not open file: ${error instanceof Error ? error.message : String(error)}`; }
     });
   }, []);
@@ -1463,7 +1582,8 @@ function App() {
       // Text still sitting in an entry field is not part of the workspace, so it never blocks saving.
       const text = store.textForSaving();
       const documentId = store.documentId.value;
-      const file = files.value.get(documentId) ?? { name: 'workspace.sail', handle: null };
+      const meta = currentMeta();
+      const file = { name: meta.name ?? `${documentName()}.sail`.replace(/\.sail\.sail$/i, '.sail'), handle: meta.handle };
       if ((file.handle && !saveAs) || window.showSaveFilePicker) {
         // Save As (and the first Save) always opens the system dialog so the file lands where the user picks.
         const handle = (saveAs ? null : file.handle) ?? await window.showSaveFilePicker!({
@@ -1473,6 +1593,9 @@ function App() {
           excludeAcceptAllOption: true,
           types: [{ description: 'Sailway workspace (.sail)', accept: { 'text/plain': ['.sail'] } }],
         } as never);
+        // A handle restored from an earlier session has to be granted again before writing.
+        const granting = handle as FileSystemFileHandle & { queryPermission?(options: object): Promise<string>; requestPermission?(options: object): Promise<string> };
+        if (await granting.queryPermission?.({ mode: 'readwrite' }) === 'prompt' && await granting.requestPermission?.({ mode: 'readwrite' }) !== 'granted') throw new Error('Permission to save this file was not granted.');
         const writable = await handle.createWritable();
         try {
           await writable.write(text);
@@ -1481,23 +1604,24 @@ function App() {
           await writable.abort();
           throw error;
         }
-        files.value = new Map(files.value).set(documentId, { name: handle.name, handle });
+        setMeta({ slot: meta.slot, name: handle.name, handle, hasFile: true }, documentId);
         notice.value = `Saved to ${handle.name}`;
         void rememberDocument(handle.name, handle);
       } else {
         // This browser cannot show a folder picker, so ask for the name and use the browser's download folder.
         let name = file.name;
-        if (saveAs || !files.value.has(documentId)) {
+        if (saveAs || !meta.hasFile) {
           const answer = window.prompt('This browser cannot choose a folder, so the file goes to your Downloads folder. File name:', file.name);
           if (answer === null) return;
           name = answer.trim() || file.name;
         }
         if (!/\.sail$/i.test(name)) name = `${name.replace(/\.[^.]+$/, '')}.sail`;
         download(name, text);
-        files.value = new Map(files.value).set(documentId, { name, handle: null });
+        setMeta({ slot: meta.slot, name, handle: null, hasFile: true }, documentId);
         notice.value = `Saved ${name} to the Downloads folder. Use Chrome or Edge to pick any folder.`;
       }
       store.markSaved(text, documentId);
+      persist();
       operationError.value = '';
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -1505,6 +1629,80 @@ function App() {
     } finally {
       saving.value = false;
     }
+  };
+
+  const setStartup = (startup: Preferences['startup']) => {
+    if (startup === prefs.value.startup) return;
+    setPreferences({ ...prefs.value, startup });
+    if (shell.scratchpad) return;
+    // The open document moves to where the new mode will look for it.
+    setMeta({ ...currentMeta(), slot: startup === 'project' ? PROJECT_SLOT : newSlot() });
+    persist();
+  };
+
+  const closeTab = (slot: string) => {
+    if (slot !== shell.active) { shell.closeTab(slot); return; }
+    // New workspaces stay in the temporary folder; a file with edits asks first.
+    const close = () => { persist(); shell.closeTab(slot); };
+    if (currentMeta().hasFile && isModified()) guard(close); else close();
+  };
+
+  const tabLabel = (slot: string) => {
+    if (slot === shell.active) return `${documentName()}${isModified() ? ' •' : ''}`;
+    const record = readRecord(slot);
+    return record ? `${recordLabel(record)}${record.hasFile && record.text !== record.saved ? ' •' : ''}` : 'New workspace';
+  };
+
+  /** The compact window's only chrome: full app, menu, tabs and settings. */
+  const scratchpadBar = () => {
+    const item = (label: string, hint: string, run: () => void) => (
+      <button role="menuitem" onClick={() => { menuOpen.value = false; run(); }}><span>{label}</span><kbd>{hint}</kbd></button>
+    );
+    return (
+      <header class="scratch-bar">
+        <button class="scratch-button" title="Open the full app" aria-label="Open the full app" onClick={() => { persist(); paneSelected.value = ['text', 'sheet']; shell.expand(); }}><Icon name="popout" size={16} /></button>
+        <div class="scratch-menu-wrap">
+          <button class="scratch-button" title="Menu" aria-label="Menu" aria-expanded={menuOpen.value} onClick={() => { temporary.value = listTemporary(); settingsOpen.value = false; menuOpen.value = !menuOpen.value; }}><Icon name="menu" size={16} /></button>
+          {menuOpen.value && <>
+            <div class="rb-menu-shield" onClick={() => { menuOpen.value = false; }} />
+            <div class="scratch-popover scratch-menu" role="menu">
+              {item('New workspace', 'Ctrl+T', newWorkspace)}
+              {item('Open…', 'Ctrl+O', () => void chooseFile())}
+              {item('Save', 'Ctrl+S', () => void saveFile())}
+              {item('Save As…', 'Ctrl+Shift+S', () => void saveFile(true))}
+              {item('Close tab', 'Ctrl+W', () => closeTab(shell.active))}
+              {temporary.value.some((record) => !shell.tabs.includes(record.id)) && <div class="scratch-heading">New workspaces</div>}
+              {temporary.value.filter((record) => !shell.tabs.includes(record.id)).slice(0, 8).map((record) => item(recordLabel(record), relativeTime(record.updated), () => openTemporary(record)))}
+              {recents.value.length > 0 && <div class="scratch-heading">Recent files</div>}
+              {sortRecent(recents.value).slice(0, 8).map((file) => item(file.name, relativeTime(file.modified), () => void openRecent(file)))}
+            </div>
+          </>}
+        </div>
+        <div class="scratch-tabs" role="tablist" aria-label="Open workspaces">
+          {shell.tabs.map((slot) => (
+            <div key={slot} class={`scratch-tab ${slot === shell.active ? 'scratch-tab-active' : ''}`} role="tab" aria-selected={slot === shell.active}>
+              <button class="scratch-tab-name" title={tabLabel(slot)} onClick={() => { if (slot !== shell.active) { persist(); shell.selectTab(slot); } }}>{tabLabel(slot)}</button>
+              <button class="scratch-tab-close" title="Close tab" aria-label={`Close ${tabLabel(slot)}`} onClick={() => closeTab(slot)}>×</button>
+            </div>
+          ))}
+          <button class="scratch-button" title="New tab (Ctrl+T)" aria-label="New tab" onClick={newWorkspace}><Icon name="plus" size={14} /></button>
+        </div>
+        <div class="scratch-menu-wrap">
+          <button class="scratch-button" title="Settings" aria-label="Settings" aria-expanded={settingsOpen.value} onClick={() => { menuOpen.value = false; settingsOpen.value = !settingsOpen.value; }}><Icon name="gear" size={16} /></button>
+          {settingsOpen.value && <>
+            <div class="rb-menu-shield" onClick={() => { settingsOpen.value = false; }} />
+            <div class="scratch-popover scratch-settings">
+              <div class="scratch-heading">Angle unit</div>
+              <AngleChoice store={store} name="angle-scratch" onError={fail} />
+              <div class="scratch-heading">Theme</div>
+              <label class="rb-select"><select aria-label="Theme" value={prefs.value.theme} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
+                <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option><option value="honey">Honey</option>
+              </select></label>
+            </div>
+          </>}
+        </div>
+      </header>
+    );
   };
 
   const fail = (error: unknown) => { operationError.value = error instanceof Error ? error.message : String(error); };
@@ -1518,7 +1716,7 @@ function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const baseName = () => (files.value.get(store.documentId.value)?.name ?? 'workspace.sail').replace(/\.[^.]+$/, '');
+  const baseName = () => documentName().replace(/\.[^.]+$/, '');
 
   const importCsv = async (file: File) => {
     try {
@@ -1689,13 +1887,17 @@ function App() {
     window.setTimeout(() => equationRef.current?.focus(), 30);
   };
 
-  // Keep a local draft so a closed tab never loses work.
+  // Keep the workspace stored so a closed tab never loses work.
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try { window.localStorage.setItem(DRAFT_KEY, store.text.value); } catch { /* storage unavailable */ }
-    }, 400);
+    const timer = window.setTimeout(persist, 400);
     return () => window.clearTimeout(timer);
-  }, [store.text.value]);
+  }, [store.text.value, store.documentId.value, files.value, store.hasUnsavedChanges]);
+  useEffect(() => {
+    const leave = () => { persist(); endSession(); };
+    window.addEventListener('pagehide', leave);
+    // Switching scratchpad tabs unmounts this view; write out the last keystrokes first.
+    return () => { window.removeEventListener('pagehide', leave); persist(); };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1704,6 +1906,8 @@ function App() {
       if (key === 's') { event.preventDefault(); void saveFile(event.shiftKey); return; }
       if (key === 'p' && !event.shiftKey) { event.preventDefault(); void printReport(); return; }
       if (key === 'o') { event.preventDefault(); void chooseFile(); return; }
+      if (compact && (key === 't' || key === 'n')) { event.preventDefault(); newWorkspace(); return; }
+      if (compact && key === 'w') { event.preventDefault(); closeTab(shell.active); return; }
       if (key !== 'z' && key !== 'y') return;
       const editable = event.composedPath().find((item) =>
         item instanceof HTMLElement && (item.matches('input, textarea, math-field, [contenteditable="true"]'))) as HTMLElement | undefined;
@@ -1714,11 +1918,12 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  }, [compact]);
 
   return (
-    <div class={`app-shell ${themeClass.value}`}>
-      <header class="titlebar">
+    <div class={`app-shell ${themeClass.value} ${compact ? 'scratchpad' : ''}`}>
+      {compact && scratchpadBar()}
+      {!compact && <header class="titlebar">
         <div class="brand-lockup">
           <img class="brand-mark" src={`${import.meta.env.BASE_URL}icon.png`} alt="" />
           <div class="brand-name">Sailway</div>
@@ -1729,8 +1934,8 @@ function App() {
           <button title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!store.canRedo.value} onClick={() => { store.redo(); operationError.value = ''; }}><Icon name="redo" size={16} /></button>
         </div>
         <button class="titlebar-gear" title="Preferences" aria-label="Preferences" onClick={() => { openPane('prefs'); }}><Icon name="gear" size={16} /></button>
-        <div class="doc-title">{files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}{store.hasUnsavedChanges ? ' •' : ''}<span> — Sailway</span></div>
-      </header>
+        <div class="doc-title">{documentName()}{isModified() ? ' •' : ''}<span> — Sailway</span></div>
+      </header>}
       <input ref={fileInputRef} type="file" accept=".sail,.txt,text/plain" hidden onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
@@ -1741,8 +1946,8 @@ function App() {
         event.currentTarget.value = '';
         if (file) void importCsv(file);
       }} />
-      <RibbonTabs tab={ribbonTab.value} onTab={(tab) => { ribbonTab.value = tab; }} collapsed={ribbonCollapsed.value} onToggle={() => { ribbonCollapsed.value = !ribbonCollapsed.value; }} />
-      {!ribbonCollapsed.value && (
+      {!compact && <RibbonTabs tab={ribbonTab.value} onTab={(tab) => { ribbonTab.value = tab; }} collapsed={ribbonCollapsed.value} onToggle={() => { ribbonCollapsed.value = !ribbonCollapsed.value; }} />}
+      {!compact && !ribbonCollapsed.value && (
         <div class="ribbon" role="tabpanel">
           {ribbonTab.value === 'File' && <>
             <RibbonGroup label="Workspace">
@@ -1804,30 +2009,6 @@ function App() {
                 <div class="rb-row"><RibbonButton small icon="clear" label="Clear format" onClick={clearStyle} /></div>
               </div>
             </RibbonGroup>
-            <RibbonGroup label="Borders">
-              <div class="rb-stack">
-                <div class="rb-row">
-                  <label class="rb-select" title="Border line style"><select value={borderStyle.value} style={{ width: 76 }} disabled={!canDecorate()} onChange={(event) => { borderStyle.value = event.currentTarget.value as 'solid'; setStyle({ borderStyle: borderStyle.value }); }}>
-                    <option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option><option value="double">Double</option>
-                  </select></label>
-                  <label class="rb rb-small rb-color" title="Border color"><b class="rb-glyph" style={{ borderBottom: `3px solid ${borderColor.value}` }}>▦</b><span>Color</span><input type="color" value={borderColor.value} disabled={!cellMode()} onInput={(event) => { borderColor.value = event.currentTarget.value; setStyle({ borderColor: borderColor.value }); }} /></label>
-                </div>
-                <div class="rb-row">
-                  <label class="rb-select" title="Apply borders to the selected cells or variables"><select value="" style={{ width: 118 }} disabled={!canDecorate()} onChange={(event) => { const v = event.currentTarget.value; if (v === 'all' || v === 'outer' || v === 'none') applyBorders(v); event.currentTarget.value = ''; }}>
-                    <option value="">Borders…</option><option value="all">All borders</option><option value="outer">Outside borders</option><option value="none">No borders</option>
-                  </select></label>
-                </div>
-              </div>
-            </RibbonGroup>
-            <RibbonGroup label="Table styles">
-              <div class="rb-row">
-                {(Object.keys(TABLE_STYLES) as TableStyle[]).map((style) => (
-                  <button key={style} class="table-style-button" disabled={!canDecorate()} title={`Apply the ${TABLE_STYLES[style].label} table style to the selected cells or variables`} aria-label={`${TABLE_STYLES[style].label} table style`} onMouseDown={(event) => event.preventDefault()} onClick={() => applyTableStyle(style)}>
-                    <i style={{ background: TABLE_STYLES[style].header }} /><i style={{ background: TABLE_STYLES[style].band }} /><i style={{ background: '#fff' }} /><span>{TABLE_STYLES[style].label}</span>
-                  </button>
-                ))}
-              </div>
-            </RibbonGroup>
             <RibbonGroup label="Header">
               <div class="rb-stack">
                 <div class="rb-row">
@@ -1849,15 +2030,11 @@ function App() {
                   <RibbonButton small glyph="+" label="" title="More decimal places (x.Decimals)" onClick={() => applyFormat({ Decimals: Math.min(12, (currentFormat().Decimals ?? defaultDecimals(currentFormat())) + 1) })} />
                   <RibbonButton small glyph="-" label="" title="Fewer decimal places" onClick={() => applyFormat({ Decimals: Math.max(0, (currentFormat().Decimals ?? defaultDecimals(currentFormat())) - 1) })} />
                 </div>
-                <div class="rb-row">
-                  <label class="rb-check" title="Line numbers up on the decimal point (x.AlignDecimal)"><input type="checkbox" checked={currentFormat().AlignDecimal === true} onChange={(event) => applyFormat({ AlignDecimal: event.currentTarget.checked ? true : null })} /> Align decimals</label>
-                </div>
               </div>
             </RibbonGroup>
             <RibbonGroup label="Variable">
               <div class="rb-stack">
                 <label class="rb-field">Symbol <input key={`sym-${selectedNodeIds()[0] ?? ''}`} defaultValue={selectedSymbol()} disabled={!selectedSymbol()} aria-label="Variable symbol" onKeyDown={(event) => { if (event.key === 'Enter') { event.currentTarget.blur(); } else if (event.key === 'Escape') { event.currentTarget.value = selectedSymbol(); event.currentTarget.blur(); } }} onBlur={(event) => renameSelected(event.currentTarget.value, event.currentTarget)} /></label>
-                <label class="rb-field">Unit <input key={`unit-${selectedNodeIds()[0] ?? ''}`} defaultValue={currentFormat().Unit ?? ''} disabled={!selectedSymbol()} aria-label="Unit" placeholder="m/s" onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} onBlur={(event) => { const unit = event.currentTarget.value.trim(); if (unit !== (currentFormat().Unit ?? '')) applyFormat({ Unit: unit || null }); }} /></label>
               </div>
             </RibbonGroup>
             <RibbonGroup label="Variables">
@@ -1882,17 +2059,61 @@ function App() {
               <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
             </RibbonGroup>
           </>}
-          {ribbonTab.value === 'View' && <>
-            <RibbonGroup label="Views">
-              {(['text', 'nodes', 'sheet'] as const).map((id) => (
-                <RibbonButton key={id} icon={PANE_ICONS[id]} label={PANE_LABELS[id]} active={isVisible(id)} title={`Show or hide the ${PANE_LABELS[id]} view (Ctrl+click on the bottom bar selects several)`} onClick={() => selectPane(id, true)} />
-              ))}
+          {ribbonTab.value === 'Sheet' && <>
+            <RibbonGroup label="Borders">
+              <div class="rb-stack">
+                <div class="rb-row">
+                  <label class="rb-select" title="Border line style"><select value={borderStyle.value} style={{ width: 76 }} disabled={!canDecorate()} onChange={(event) => { borderStyle.value = event.currentTarget.value as 'solid'; setStyle({ borderStyle: borderStyle.value }); }}>
+                    <option value="solid">Solid</option><option value="dashed">Dashed</option><option value="dotted">Dotted</option><option value="double">Double</option>
+                  </select></label>
+                  <label class="rb rb-small rb-color" title="Border color"><b class="rb-glyph" style={{ borderBottom: `3px solid ${borderColor.value}` }}>▦</b><span>Color</span><input type="color" value={borderColor.value} disabled={!cellMode()} onInput={(event) => { borderColor.value = event.currentTarget.value; setStyle({ borderColor: borderColor.value }); }} /></label>
+                </div>
+                <div class="rb-row">
+                  <label class="rb-select" title="Apply borders to the selected cells or variables"><select value="" style={{ width: 118 }} disabled={!canDecorate()} onChange={(event) => { const v = event.currentTarget.value; if (v === 'all' || v === 'outer' || v === 'none') applyBorders(v); event.currentTarget.value = ''; }}>
+                    <option value="">Borders…</option><option value="all">All borders</option><option value="outer">Outside borders</option><option value="none">No borders</option>
+                  </select></label>
+                </div>
+              </div>
             </RibbonGroup>
+            <RibbonGroup label="Table styles">
+              <div class="rb-row">
+                {(Object.keys(TABLE_STYLES) as TableStyle[]).map((style) => (
+                  <button key={style} class="table-style-button" disabled={!canDecorate()} title={`Apply the ${TABLE_STYLES[style].label} table style to the selected cells or variables`} aria-label={`${TABLE_STYLES[style].label} table style`} onMouseDown={(event) => event.preventDefault()} onClick={() => applyTableStyle(style)}>
+                    <i style={{ background: TABLE_STYLES[style].header }} /><i style={{ background: TABLE_STYLES[style].band }} /><i style={{ background: '#fff' }} /><span>{TABLE_STYLES[style].label}</span>
+                  </button>
+                ))}
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Numbers">
+              <div class="rb-stack">
+                <label class="rb-check" title="Line numbers up on the decimal point (x.AlignDecimal)"><input type="checkbox" checked={currentFormat().AlignDecimal === true} onChange={(event) => applyFormat({ AlignDecimal: event.currentTarget.checked ? true : null })} /> Align decimals</label>
+                <label class="rb-field">Unit <input key={`unit-${selectedNodeIds()[0] ?? ''}`} defaultValue={currentFormat().Unit ?? ''} disabled={!selectedSymbol()} aria-label="Unit" placeholder="m/s" onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} onBlur={(event) => { const unit = event.currentTarget.value.trim(); if (unit !== (currentFormat().Unit ?? '')) applyFormat({ Unit: unit || null }); }} /></label>
+              </div>
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'Nodes' && <>
             <RibbonGroup label="Node canvas">
               <RibbonButton icon="fit" label="Fit" onClick={() => { showPane('nodes'); window.setTimeout(fitView, 30); }} />
               <RibbonButton icon="zoomin" label="Zoom in" onClick={() => { viewport.value = { ...viewport.value, scale: Math.min(1.7, viewport.value.scale + 0.1) }; }} />
               <RibbonButton icon="zoomout" label="Zoom out" onClick={() => { viewport.value = { ...viewport.value, scale: Math.max(0.42, viewport.value.scale - 0.1) }; }} />
               <RibbonButton icon="reset" label="Reset" onClick={() => { viewport.value = initialViewport; }} />
+              <RibbonButton icon="hand" label="Pan" active={panTool.value} title="Drag empty canvas to pan. Turn off to make plain drags select nodes." onClick={() => setPanTool(!panTool.value)} />
+            </RibbonGroup>
+            <RibbonGroup label="Selected node">
+              <div class="rb-stack">
+                <RibbonButton small icon="restore" label="Collapse" onClick={() => applyFormat({ Collapsed: true })} title="Collapse the selected nodes (x.Collapsed)" />
+                <RibbonButton small icon="maximize" label="Expand" onClick={() => applyFormat({ Collapsed: null })} title="Expand the selected nodes" />
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="Values">
+              <label class="rb-field">Cells per variable <input type="number" class="pref-number" min={1} max={10000} step={1} value={prefs.value.nodeCellLimit} onChange={(event) => setCellLimit(event.currentTarget)} /></label>
+            </RibbonGroup>
+          </>}
+          {ribbonTab.value === 'View' && <>
+            <RibbonGroup label="Views">
+              {(['text', 'nodes', 'sheet'] as const).map((id) => (
+                <RibbonButton key={id} icon={PANE_ICONS[id]} label={PANE_LABELS[id]} active={isVisible(id)} title={`Show or hide the ${PANE_LABELS[id]} view (Ctrl+click on the bottom bar selects several)`} onClick={() => selectPane(id, true)} />
+              ))}
             </RibbonGroup>
             <RibbonGroup label="Theme">
               <label class="rb-select" title="Worksheet colors"><select value={prefs.value.theme} style={{ width: 120 }} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
@@ -2133,8 +2354,12 @@ function App() {
       <div class={`info-pane home-pane ${paneProps('home').hiddenClass}`} style={paneProps('home').style}>
         <HomeView
           hasDocument
-          documentName={files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}
-          unsaved={store.hasUnsavedChanges}
+          documentName={documentName()}
+          unsaved={isModified()}
+          temporary={temporary.value.filter((record) => record.id !== currentMeta().slot)}
+          onOpenTemporary={openTemporary}
+          onDeleteTemporary={deleteTemporary}
+          onShowFolder={isDesktop ? () => void showTemporaryFolder().catch(fail) : undefined}
           variables={visual.length}
           files={recents.value}
           startOnHome={prefs.value.startOnHome}
@@ -2158,6 +2383,9 @@ function App() {
             </div>
             <div class="help-content">
               <h3>Startup</h3>
+              {([['fresh', 'Fresh: a new workspace each time. Unsaved ones are kept under New workspaces on Home.'], ['project', 'Project: reopen the workspace you were last working on']] as const).map(([value, text]) => (
+                <label class="check-row" key={value}><input type="radio" name="startup" checked={prefs.value.startup === value} onChange={() => setStartup(value)} /> {text}</label>
+              ))}
               <label class="check-row"><input type="checkbox" checked={prefs.value.startOnHome} onChange={(event) => setPreferences({ ...prefs.value, startOnHome: event.currentTarget.checked })} /> Open on the Home page</label>
               <h3>Appearance</h3>
               {([['system', 'Match system'], ['light', 'Light worksheet'], ['dark', 'Dark worksheet'], ['honey', 'Honey']] as const).map(([value, text]) => (
@@ -2168,7 +2396,7 @@ function App() {
                 <label class="check-row" key={value}><input type="radio" name="delete-behavior" checked={prefs.value.deleteGroupBehavior === value} onChange={() => setPreferences({ ...prefs.value, deleteGroupBehavior: value })} /> {text}</label>
               ))}
               <h3>Nodes view</h3>
-              <label class="check-row">Show at most <input type="number" class="pref-number" min={1} max={10000} step={1} value={prefs.value.nodeCellLimit} aria-label="Cells shown per variable in a node" onChange={(event) => { const value = Math.round(Number(event.currentTarget.value)); if (Number.isFinite(value) && value >= 1 && value <= 10000) setPreferences({ ...prefs.value, nodeCellLimit: value }); else event.currentTarget.value = String(prefs.value.nodeCellLimit); }} /> cells per variable</label>
+              <label class="check-row">Show at most <input type="number" class="pref-number" min={1} max={10000} step={1} value={prefs.value.nodeCellLimit} aria-label="Cells shown per variable in a node" onChange={(event) => setCellLimit(event.currentTarget)} /> cells per variable</label>
               <p class="pref-note">Larger values stay complete in the text, the sheet and graphs; a node only draws the first cells. Drawing thousands of cells slows the Nodes view.</p>
               <h3 class="project-setting">This project</h3>
               <p class="pref-note">Saved in the workspace file as an <code>AngleMode("…")</code> line at the top. You can also call it again further down to switch units for the lines after it.</p>
@@ -2249,7 +2477,7 @@ ColumnWidth(3, 140)`}</code></pre>
               </tbody></table>
               <h3>Canvas controls</h3>
               <ul>
-                <li>Use New, Open (Ctrl/Cmd+O), and Save (Ctrl/Cmd+S) for local workspaces. Unsaved changes prompt before replacing or closing a workspace.</li>
+                <li>Use New, Open (Ctrl/Cmd+O), and Save (Ctrl/Cmd+S) for local workspaces. Changes that would be lost prompt before a workspace is replaced; in Fresh startup, unsaved new workspaces are kept on Home.</li>
                 <li>Undo and Redo also work with Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Ctrl+Y). Ctrl/Cmd+C copies selected text.</li>
                 <li>Drag empty space to select several nodes (Shift or Ctrl adds). Pan with the hand tool in the zoom controls, the middle mouse button, Alt+drag or Space+drag; use the wheel or bottom controls to zoom.</li>
                 <li>Drag a node header to move it, or use its lower-right corner to resize it. Drop nodes together to combine their variables; use ↗ above a variable to separate it.</li>
@@ -2312,7 +2540,7 @@ ColumnWidth(3, 140)`}</code></pre>
           </div>
           <div class="text-main">
           <div class="editor-toolbar">
-            <span class="file-tab">{files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}{store.hasUnsavedChanges ? ' •' : ''}</span>
+            <span class="file-tab">{documentName()}{isModified() ? ' •' : ''}</span>
             <span class="editor-toolbar-actions">
               <button class="editor-mode editor-mode-btn" title={outputCollapsed.value ? 'Show the output column' : 'Collapse the output column'} onClick={() => { outputCollapsed.value = !outputCollapsed.value; }}>OUTPUT {outputCollapsed.value ? '▸' : '▾'}</button>
               <button class={`editor-mode editor-mode-btn run-toggle ${store.paused.value ? 'run-paused' : ''}`} aria-pressed={store.paused.value} aria-label={store.paused.value ? 'Resume updating' : 'Pause updating'} title={store.paused.value ? 'Resume: evaluate the text again as you type' : 'Pause: stop evaluating while you type (for large data)'} onClick={() => store.setPaused(!store.paused.value)}>
@@ -2401,7 +2629,7 @@ ColumnWidth(3, 140)`}</code></pre>
         </aside>
       </main>
 
-      <footer class="statusbar">
+      {!compact && <footer class="statusbar">
         <div class="sheet-tabs" role="tablist" aria-label="Views">
           {paneOrder.value.filter((id) => !TRANSIENT.includes(id) || isOpen(id)).map((id) => {
             const selected = paneSelected.value.includes(id);
@@ -2430,21 +2658,27 @@ ColumnWidth(3, 140)`}</code></pre>
           })}
         </div>
         <div class={`status-message ${store.parseError.value || operationError.value ? 'status-error' : ''}`} role="status">
-          {operationError.value || store.parseError.value || notice.value || (store.hasUnsavedChanges ? 'Unsaved changes' : 'Ready')}
+          {operationError.value || store.parseError.value || notice.value || (isModified() ? 'Unsaved changes' : 'Ready')}
           {(operationError.value) && <button class="status-dismiss" title="Dismiss" onClick={() => { operationError.value = ''; }}>×</button>}
         </div>
         <div class="status-right">{visual.length} variables · {wireCount} links{isVisible('nodes') ? ` · ${Math.round(viewport.value.scale * 100)}%` : ''}</div>
-      </footer>
+      </footer>}
 
       {pending.value && (
         <div class="document-dialog-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') pending.value = null; }}>
           <div class="document-dialog" role="dialog" aria-modal="true" aria-labelledby="save-dialog-title">
-            <h2 id="save-dialog-title">Save changes to {files.value.get(store.documentId.value)?.name ?? 'workspace.sail'}?</h2>
+            <h2 id="save-dialog-title">Save changes to {documentName()}?</h2>
             <p>Your changes will be lost if you do not save them.</p>
             <footer>
               <button autoFocus onClick={() => { pending.value = null; }}>Cancel</button>
-              <button onClick={() => { const action = pending.value!.run; pending.value = null; void action(); }}>Don’t Save</button>
-              <button class="primary" onClick={() => { const action = pending.value!.run; void (async () => { await saveFile(); if (!store.hasUnsavedChanges) { pending.value = null; await action(); } })(); }}>Save</button>
+              <button onClick={() => {
+                const action = pending.value!.run;
+                pending.value = null;
+                // Discarding in Fresh also drops the temporary copy of the changes.
+                if (startupMode() === 'fresh') { const { slot } = currentMeta(); store.markSaved(); removeRecord(slot); }
+                void action();
+              }}>Don’t Save</button>
+              <button class="primary" onClick={() => { const action = pending.value!.run; void (async () => { await saveFile(); if (!isModified()) { pending.value = null; await action(); } })(); }}>Save</button>
             </footer>
           </div>
         </div>

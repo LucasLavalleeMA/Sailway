@@ -438,3 +438,49 @@ test('dense line graphs use WebGL and drop markers', async () => {
   assert.equal(figure.data[0].type, 'scattergl');
   assert.equal(figure.data[0].mode, 'lines');
 });
+
+const sessions = await bundle('src/session.ts', 'session');
+const memory = () => {
+  const map = new Map();
+  return {
+    get length() { return map.size; },
+    key: (i) => [...map.keys()][i] ?? null,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => { map.set(key, String(value)); },
+    removeItem: (key) => { map.delete(key); },
+  };
+};
+const unload = (stores) => sessions.endSession(stores);
+
+test('fresh startup: a reload keeps the workspace, a new or duplicated tab gets its own', () => {
+  const local = memory(), tab = { local, session: memory() };
+  const first = sessions.startSession('fresh', tab);
+  unload(tab);
+  assert.equal(sessions.startSession('fresh', tab).slot, first.slot);
+  // No unload before the next start: the session storage was copied from a page that is still open.
+  assert.notEqual(sessions.startSession('fresh', tab).slot, first.slot);
+  assert.notEqual(sessions.startSession('fresh', { local, session: memory() }).slot, first.slot);
+});
+
+test('project startup reuses one slot and takes over the old draft', () => {
+  const local = memory();
+  local.setItem('sailway:draft', 'x = 1\n');
+  const { slot } = sessions.startSession('project', { local, session: memory() });
+  assert.equal(slot, sessions.PROJECT_SLOT);
+  assert.equal(sessions.readRecord(slot, { local, session: memory() }).text, 'x = 1\n');
+  assert.equal(local.getItem('sailway:draft'), null);
+});
+
+test('temporary workspaces: only unsaved work is listed and numbered', () => {
+  const stores = { local: memory(), session: memory() };
+  const patch = (text, saved = '\n', hasFile = false, name = null) => ({ text, saved, hasFile, name });
+  assert.equal(sessions.writeRecord('s-a', patch('\n'), stores), null);
+  assert.equal(sessions.writeRecord('s-b', patch('x = 1\n'), stores).n, 1);
+  assert.equal(sessions.writeRecord('s-c', patch('y = 2\n'), stores).n, 2);
+  // An untouched template and a saved file are kept for reload but are not temporary work.
+  sessions.writeRecord('s-d', patch('z = 3\n', 'z = 3\n', false, 'Untitled - Motion.sail'), stores);
+  sessions.writeRecord('s-e', patch('w = 4\n', 'w = 4\n', true, 'test.sail'), stores);
+  assert.deepEqual(sessions.listTemporary(stores).map((r) => sessions.recordLabel(r)).sort(), ['New workspace 1', 'New workspace 2']);
+  sessions.writeRecord('s-b', patch('x = 1\n', 'x = 1\n', true, 'a.sail'), stores);
+  assert.deepEqual(sessions.listTemporary(stores).map((r) => r.id), ['s-c']);
+});

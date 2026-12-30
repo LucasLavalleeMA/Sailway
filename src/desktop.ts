@@ -62,6 +62,23 @@ export function installDesktopPickers(): void {
   }) as never;
 }
 
+/** True when started from the Scratchpad shortcut. */
+export async function launchedAsScratchpad(): Promise<boolean> {
+  if (!isDesktop) return false;
+  try { return await invoke<boolean>('launched_as_scratchpad'); } catch { return false; }
+}
+
+/** Grows the compact scratchpad window to the full app's size. */
+export const expandWindow = async () => { if (isDesktop) await invoke('expand_window'); };
+
+/** Keeps a copy of each temporary workspace in the app's data folder. */
+export function mirrorTemporary(name: string, content: string | null): void {
+  if (!isDesktop) return;
+  void invoke('write_temporary_workspace', { name, content }).catch(() => { /* the browser copy remains */ });
+}
+
+export const showTemporaryFolder = () => invoke('show_temporary_folder');
+
 /** The workspace Windows asked us to open (double-clicked `.sail` file), if any. */
 export async function startupWorkspace(): Promise<DesktopHandle | null> {
   if (!isDesktop) return null;

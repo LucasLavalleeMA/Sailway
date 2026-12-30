@@ -159,7 +159,7 @@
 .workspace-shell.panes > .sheet-pane { min-width: 140px; }
 .workspace-shell.panes > .graph-pane { display: flex; position: relative; min-width: 140px; }
 .workspace-shell.panes > .graph-pane.view-hidden { display: none; }
-.workspace-shell.panes > .text-panel { grid-column: auto; width: auto; min-width: 140px; position: relative; border-right: 0; }
+.workspace-shell.panes > .text-panel { grid-column: auto; width: auto; min-width: 140px; position: relative; inset: auto; box-shadow: none; border-right: 0; }
 .text-panel.view-hidden, .canvas-stage.view-hidden, .sheet-pane.view-hidden, .graph-pane.view-hidden { display: none !important; }
 .sail-graph-panel { position: relative; top: auto; right: auto; width: 100%; height: 100%; box-shadow: none; overflow: auto; }
 .editor-mode-btn { border: 0; background: transparent; cursor: pointer; padding: 2px 4px; border-radius: 3px; }
@@ -457,15 +457,15 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
   --t-dots: #454545; --t-cell: #242424; --t-ghost: #26486e; --t-bad: #5a2d2a; --t-card-shadow: 0 3px 12px #0006; --t-scheme: dark;
   --ink: #e8e8e8; --ink-soft: #a0a0a0; color-scheme: dark;
 }
+/* Honey keeps the dark ribbon and bars; the light and accent colors step up through oranges. */
 .theme-honey {
-  --t-bg: #fdf6ea; --t-surface: #f5e3c8; --t-surface2: #f0d9b5; --t-line: #e0c9a4; --t-text: #3a3330; --t-muted: #6e5c49;
-  --t-field: #fffaf1; --t-sel: #f6e6c6; --t-name: #f5e3c8; --t-namesel: #ecd09b; --t-err-bg: #fbe3dc; --t-err: #a5362b;
-  --t-link: #8a5412; --t-accent: #9a5f14; --t-on-accent: #fff; --t-chip: #ecd09b; --t-chip-text: #5b3a0c; --t-colhead: #8a5a1c;
-  --t-dots: #d8cdbd; --t-cell: #fffdf8; --t-ghost: #f3d8a6; --t-bad: #f5c9bf; --t-card-shadow: 0 3px 12px #6b4a1a22; --t-scheme: light;
-  --ink: #3a3330; --ink-soft: #6e5c49; color-scheme: light;
-  --accent: #9a5f14; --accent-dark: #7a4a0e; --accent-soft: #f0d9b5;
-  --chrome: #f0d9b5; --chrome-deep: #e6cb9c; --chrome-line: #d4b98a; --chrome-text: #3a3330; --chrome-muted: #6b5a47; --chrome-hover: #e5c993;
-  --head-bg: #ecd3a6; --sheet-line: #e6d3b0;
+  --t-bg: #fff8ee; --t-surface: #ffebcc; --t-surface2: #ffdca3; --t-line: #f2c583; --t-text: #3a2e22; --t-muted: #6f5537;
+  --t-field: #fffaf2; --t-sel: #ffe3b3; --t-name: #ffebcc; --t-namesel: #ffd08a; --t-err-bg: #fbe3dc; --t-err: #a5362b;
+  --t-link: #9a4f00; --t-accent: #b35c00; --t-on-accent: #fff; --t-chip: #ffd08a; --t-chip-text: #5c3000; --t-colhead: #a95a08;
+  --t-dots: #edc891; --t-cell: #fffdf9; --t-ghost: #ffd596; --t-bad: #f5c9bf; --t-card-shadow: 0 3px 12px #7a430022; --t-scheme: light;
+  --ink: #3a2e22; --ink-soft: #6f5537; color-scheme: light;
+  --accent: #e8800c; --accent-dark: #b35c00; --accent-soft: #ffe3b3;
+  --head-bg: #ffdca3; --sheet-line: #f4dcb4;
 }
 
 /* Sheet */
@@ -482,7 +482,6 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 :is(.theme-dark, .theme-honey) .sheet-letters th, :is(.theme-dark, .theme-honey) .sheet-rowhead { color: var(--t-text); }
 :is(.theme-dark, .theme-honey) .sheet-letters th.head-active, :is(.theme-dark, .theme-honey) .sheet-rowhead.head-active { background: var(--t-namesel) !important; color: var(--t-text) !important; }
 :is(.theme-dark, .theme-honey) .sheet-names th.sheet-rowhead { color: var(--t-muted); }
-.theme-honey .sheet-letters th, .theme-honey .sheet-rowhead, .theme-honey .sheet-names th.sheet-rowhead { border-color: var(--t-line) !important; }
 
 /* Home, Help and Preferences */
 :is(.theme-dark, .theme-honey) .home-pane, :is(.theme-dark, .theme-honey) .home-view, :is(.theme-dark, .theme-honey) .home-content, :is(.theme-dark, .theme-honey) .info-pane, :is(.theme-dark, .theme-honey) .info-body, :is(.theme-dark, .theme-honey) .workspace-shell.panes > .info-pane { background: var(--t-bg) !important; color: var(--t-text); }
@@ -555,20 +554,14 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 :is(.theme-dark, .theme-honey) .group-label { color: var(--t-link); }
 :is(.theme-dark, .theme-honey) .help-modal { background: var(--t-bg); border-color: var(--t-line); }
 
-/* Honey chrome: ribbon, title bar, tabs, status bar */
-.theme-honey .titlebar .brand-name, .theme-honey .ribbon-tab:hover, .theme-honey .ribbon-tab-active, .theme-honey .ribbon-tab-file, .theme-honey .ribbon-collapse:hover, .theme-honey .pane-tab:hover, .theme-honey .pane-tab.tab-active, .theme-honey .sheet-tabs button:hover, .theme-honey .sheet-tabs .tab-active, .theme-honey .rb-color-clear:hover { color: var(--chrome-text); }
-.theme-honey .ribbon { border-bottom-color: var(--chrome-line); }
-.theme-honey .statusbar, .theme-honey .sheet-formula-bar { border-top-color: var(--chrome-line); border-bottom-color: var(--chrome-line); }
-.theme-honey .rb:active:not(:disabled), .theme-honey .rb-color-clear:hover { background: #dcbb82; }
-.theme-honey .rb-active { background: #e2bd7c; border-color: #b98a3e; }
-.theme-honey .rb-select select, .theme-honey .name-box, .theme-honey .fx-input { background: var(--t-field); color: var(--chrome-text); }
-.theme-honey .rb-menu-list { background: #f7e8cf; box-shadow: 0 10px 28px #6b4a1a44; }
-.theme-honey .rb-menu-list button:hover { background: #ecd09b; }
-.theme-honey .fx-label { color: var(--chrome-muted); }
-.theme-honey .status-error { color: #a5362b; }
-.theme-honey .quick-access button, .theme-honey .titlebar-gear { color: var(--chrome-text); }
-.theme-honey .pane-divider { background: var(--t-line); }
+/* Honey on the dark chrome: orange where the other themes use blue. */
+.theme-honey .rb-active { background: #5a3a17; border-color: #c87a1e; }
+.theme-honey .rb-menu-list button:hover { background: #5a3a17; }
+.theme-honey .pane-pin.pinned { color: #ffab4a; }
+.theme-honey .pane-divider { background: #1f1f1f; }
+.theme-honey .sheet-letters th, .theme-honey .sheet-rowhead, .theme-honey .sheet-names th.sheet-rowhead, .theme-honey .sheet-corner { border-color: var(--t-line) !important; }
 .theme-honey .column-heading .editable-name, .theme-honey .column-heading .column-name { color: #fff3dc; }
+.theme-honey .canvas-toolbar button.active { background: var(--t-surface2); }
 :is(.theme-dark, .theme-honey) .sail-graph-panel { background: var(--t-bg); color: var(--t-text); border-color: var(--t-line); }
 :is(.theme-dark, .theme-honey) .sail-graph-panel > header, :is(.theme-dark, .theme-honey) .sail-graph-fields fieldset { border-color: var(--t-line); }
 :is(.theme-dark, .theme-honey) .sail-graph-panel > header button, :is(.theme-dark, .theme-honey) .sail-graph-view > header button { color: var(--t-text); }
@@ -577,9 +570,6 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 :is(.theme-dark, .theme-honey) .sail-graph-view { border-color: var(--t-line); }
 :is(.theme-dark, .theme-honey) .sail-graph-view > header { background: var(--t-surface2); color: var(--t-text); }
 .theme-honey .column-heading .editable-name.variable-name { color: #fff3dc; }
-.theme-honey .rb-field input, .theme-honey .table-style-button { background: var(--t-field); color: var(--chrome-text); border-color: var(--chrome-line); }
-.theme-honey .table-style-button:hover:not(:disabled) { border-color: var(--accent); }
-.theme-honey .table-style-button:disabled { opacity: .7; }
 
 /* Graphs on the sheet sit on whole cells and scroll with the grid. */
 .sheet-wrap { position: relative; }
@@ -602,7 +592,7 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 /* Scrollbars take their own space (a gutter) instead of overlaying content. */
 :root, .app-shell { --sb-thumb: #c1c1c1; --sb-thumb-hover: #a3a3a3; --sb-track: #f0f0f0; }
 .theme-dark { --sb-thumb: #5a5a5a; --sb-thumb-hover: #777; --sb-track: #252525; }
-.theme-honey { --sb-thumb: #d4b98a; --sb-thumb-hover: #c0a066; --sb-track: #f5e3c8; }
+.theme-honey { --sb-thumb: #f0b45c; --sb-thumb-hover: #e8800c; --sb-track: #ffebcc; }
 *::-webkit-scrollbar { width: 14px; height: 14px; }
 *::-webkit-scrollbar-track { background: var(--sb-track); }
 *::-webkit-scrollbar-thumb { background: var(--sb-thumb); border: 3px solid var(--sb-track); border-radius: 8px; }
@@ -621,3 +611,33 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 :is(.theme-dark, .theme-honey) .node-card::before, :is(.theme-dark, .theme-honey) .node-card::after { background: var(--t-surface); }
 :is(.theme-dark, .theme-honey) .node-card::before { border-right-color: var(--t-line); }
 :is(.theme-dark, .theme-honey) .node-card::after { border-left-color: var(--t-line); }
+
+/* Scratchpad: a compact window with only the text and its output. */
+.scratch-bar { position: relative; z-index: 20; display: flex; flex: none; align-items: center; gap: 4px; height: 36px; padding: 0 6px; background: var(--chrome-deep); color: var(--chrome-text); }
+.scratch-button { display: grid; flex: none; place-items: center; width: 28px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: var(--chrome-text); cursor: pointer; }
+.scratch-button:hover { background: var(--chrome-hover); }
+.scratch-menu-wrap { position: relative; flex: none; }
+.scratch-popover { position: absolute; top: 30px; z-index: 100; display: flex; flex-direction: column; min-width: 220px; max-height: 70vh; overflow-y: auto; padding: 4px; border: 1px solid var(--chrome-line); border-radius: 6px; background: #2a2a2a; color: var(--chrome-text); box-shadow: 0 10px 28px #0008; font-size: 12px; }
+.scratch-menu { left: 0; }
+.scratch-settings { right: 0; padding: 6px 10px 10px; }
+.scratch-settings .check-row { color: var(--chrome-text); margin: 4px 0; }
+.scratch-settings select { width: 100%; height: 26px; border: 1px solid var(--chrome-line); border-radius: 4px; background: #151515; color: var(--chrome-text); }
+.scratch-menu button { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 18px; min-height: 26px; padding: 0 10px; border: 0; border-radius: 3px; background: transparent; color: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.scratch-menu button:hover { background: #404040; }
+.scratch-menu kbd { color: var(--chrome-muted); font: 11px var(--mono); white-space: nowrap; }
+.scratch-heading { padding: 8px 4px 3px; color: var(--chrome-muted); font-size: 11px; }
+.scratch-tabs { display: flex; flex: 1; align-items: flex-end; align-self: stretch; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.scratch-tabs > .scratch-button { align-self: center; }
+.scratch-tab { display: flex; flex: 0 1 170px; align-items: center; min-width: 84px; height: 29px; border-radius: 6px 6px 0 0; color: var(--chrome-muted); }
+.scratch-tab-active { background: var(--chrome); color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
+.scratch-tab-name { flex: 1; min-width: 0; overflow: hidden; padding: 0 4px 0 10px; border: 0; background: transparent; color: inherit; font-size: 11px; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.scratch-tab-close { width: 20px; height: 20px; margin-right: 4px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }
+.scratch-tab-close:hover { background: #4a4a4a; }
+.scratchpad .text-panel .panel-top, .scratchpad .text-panel .equation-entry, .scratchpad .text-panel .angle-setting, .scratchpad .text-panel .panel-footer, .scratchpad .text-panel .syntax-link, .scratchpad .text-panel .file-tab { display: none; }
+.scratchpad .text-panel .text-layout { flex-direction: column; }
+.scratchpad .text-panel .text-side, .scratchpad .text-panel .text-main { display: contents; }
+.scratchpad .editor-toolbar { height: 28px; flex: none; justify-content: flex-end; padding: 0 10px; }
+.scratchpad .editor-wrap { padding: 8px 0 0; }
+.scratchpad .pane-divider { display: none; }
+.temporary-note { margin: 0 0 8px; color: var(--ink-soft); font-size: 12px; }
+:is(.theme-dark, .theme-honey) .temporary-note { color: var(--t-muted); }

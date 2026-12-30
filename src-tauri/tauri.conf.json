@@ -26,6 +26,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "nsis": { "installerHooks": "./installer-hooks.nsh" }
+    },
     "fileAssociations": [
       { "ext": ["sail"], "name": "Sailway Workspace", "description": "Sailway workspace" }
     ],

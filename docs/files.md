@@ -14,11 +14,28 @@ well in version control. Invalid text can be saved.
   uses a file chooser.
 
 Unsaved changes prompt before the workspace is replaced (a new document, a template or another file).
+Blank workspaces and untouched templates have no changes, so they never prompt.
 
-## Drafts
+## Startup: Fresh and Project
 
-The current text is also kept as a draft in the browser or app profile so a closed window never loses
-work. Preferences are stored in the same place and are per user, not per file.
+Choose in Preferences.
+
+- **Fresh** (default): each app launch or new browser tab starts a new workspace. Reloading a tab
+  keeps it. A new workspace you have typed in is kept automatically and listed as "New workspace N"
+  under Recent and New workspaces on Home until you save it to a file. Moving on from one does not
+  ask you to save, because nothing is lost. The newest 100 are kept. The desktop app also writes a
+  copy of each to the `New workspaces` folder in its app data directory (New workspaces > Show folder).
+- **Project**: one workspace that comes back every time, until you replace it.
+
+In both modes the app remembers which file a workspace belongs to, so Save writes back to it after a
+restart. Preferences are stored per user, not per file.
+
+## Scratchpad (desktop app)
+
+The installer adds a **Sailway Scratchpad** shortcut (the portable executable accepts
+`--scratchpad`). It opens a small window with only the text and output, with tabs as in Notepad. The
+menu button creates, opens and saves workspaces, the gear holds the angle unit and theme, and the
+arrow in the top left corner grows it into the full app. It always starts Fresh.
 
 ## Recent and pinned files
 

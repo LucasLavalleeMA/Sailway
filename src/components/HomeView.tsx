@@ -2,6 +2,7 @@ import { useSignal } from '@preact/signals';
 import { Icon } from './Ribbon';
 import { relativeTime, sortRecent, type RecentFile } from '../recentFiles';
 import { TEMPLATES, type Template } from '../core/templates';
+import { recordLabel, type WorkspaceRecord } from '../session';
 
 export interface HomeProps {
   hasDocument: boolean;
@@ -9,6 +10,12 @@ export interface HomeProps {
   unsaved: boolean;
   variables: number;
   files: RecentFile[];
+  /** Unsaved new workspaces, newest first. */
+  temporary: WorkspaceRecord[];
+  onOpenTemporary(record: WorkspaceRecord): void;
+  onDeleteTemporary(record: WorkspaceRecord): void;
+  /** Desktop only: show the folder holding the temporary copies. */
+  onShowFolder?(): void;
   startOnHome: boolean;
   onStartOnHome(value: boolean): void;
   onBack(): void;
@@ -23,12 +30,26 @@ export interface HomeProps {
 
 /** Office-style start page: new (blank or from a template), open, and recent/pinned documents. */
 export function HomeView(props: HomeProps) {
-  const view = useSignal<'home' | 'new'>('home');
+  const view = useSignal<'home' | 'new' | 'temporary'>('home');
   const tab = useSignal<'recent' | 'pinned'>('recent');
   const menu = useSignal<string | null>(null);
   const sorted = sortRecent(props.files);
   const visible = tab.value === 'pinned' ? sorted.filter((file) => file.pinned) : sorted;
   const templates = view.value === 'home' ? TEMPLATES.slice(0, 3) : TEMPLATES;
+  const temporaryRow = (record: WorkspaceRecord) => (
+    <div class="recent-row" key={record.id}>
+      <button class="recent-document" onClick={() => props.onOpenTemporary(record)}><Icon name="text" size={18} /><span><strong>{recordLabel(record)}</strong><small>{record.hasFile ? 'Changes not saved to the file' : `Not saved to a file · ${record.text.trim().split('\n')[0].slice(0, 48)}`}</small></span></button>
+      <span class="recent-date" title={new Date(record.updated).toLocaleString()}>{relativeTime(record.updated)}</span>
+      <div class="recent-actions" onClick={(event) => event.stopPropagation()}>
+        <button aria-label={`Delete ${recordLabel(record)}`} title="Delete" onClick={() => { if (window.confirm(`Delete ${recordLabel(record)}? It is not saved anywhere else.`)) props.onDeleteTemporary(record); }}>×</button>
+      </div>
+    </div>
+  );
+  // Recent mixes files and temporary workspaces by when they were last used; pinned files stay on top.
+  const rows = [
+    ...visible.map((file) => ({ at: file.accessed, pinned: file.pinned, file, record: null })),
+    ...(tab.value === 'recent' ? props.temporary.slice(0, 12).map((record) => ({ at: record.updated, pinned: false, file: null, record })) : []),
+  ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.at - a.at);
 
   return (
     <section class="home-view" aria-labelledby="home-title" onClick={() => { if (menu.value) menu.value = null; }}>
@@ -36,6 +57,7 @@ export function HomeView(props: HomeProps) {
         <nav aria-label="Home navigation">
           <button aria-current={view.value === 'home' ? 'page' : undefined} onClick={() => { view.value = 'home'; }}><Icon name="home" size={16} /> Home</button>
           <button aria-current={view.value === 'new' ? 'page' : undefined} onClick={() => { view.value = 'new'; }}><Icon name="plus" size={16} /> New</button>
+          <button aria-current={view.value === 'temporary' ? 'page' : undefined} onClick={() => { view.value = 'temporary'; }}><Icon name="text" size={16} /> New workspaces</button>
           <button onClick={props.onBrowse}><Icon name="open" size={16} /> Open</button>
           <button onClick={props.onImportCsv}><Icon name="csvin" size={16} /> Import CSV</button>
         </nav>
@@ -45,8 +67,18 @@ export function HomeView(props: HomeProps) {
       <div class="home-content">
         <header class="home-heading">
           {view.value === 'new' && <p>SAILWAY</p>}
-          <h1 id="home-title">{view.value === 'home' ? 'Sailway' : 'New workspace'}{view.value === 'home' && <span class="home-version-badge">v{__APP_VERSION__}</span>}</h1>
+          <h1 id="home-title">{view.value === 'home' ? 'Sailway' : view.value === 'temporary' ? 'New workspaces' : 'New workspace'}{view.value === 'home' && <span class="home-version-badge">v{__APP_VERSION__}</span>}</h1>
         </header>
+        {view.value === 'temporary' && (
+          <div class="recent-section">
+            <p class="temporary-note">New workspaces are kept here automatically until you save them to a file.</p>
+            {props.onShowFolder && <button class="home-link" onClick={props.onShowFolder}>Show folder →</button>}
+            {props.temporary.length === 0
+              ? <div class="recent-empty"><strong>Nothing here yet</strong><span>A new workspace appears once you type in it and open another.</span></div>
+              : <div class="recent-list">{props.temporary.map(temporaryRow)}</div>}
+          </div>
+        )}
+        {view.value !== 'temporary' && <>
         <div class="home-section-heading">
           <h2>{view.value === 'home' ? 'New' : 'Templates'}</h2>
           {view.value === 'home' && <button class="home-link" onClick={() => { view.value = 'new'; }}>More templates →</button>}
@@ -79,12 +111,12 @@ export function HomeView(props: HomeProps) {
                 <span class="recent-date">Continue →</span>
               </button>
             )}
-            {visible.length === 0 ? (
+            {rows.length === 0 ? (
               <div class="recent-empty"><strong>{tab.value === 'pinned' ? 'No pinned workspaces yet' : 'Your recent workspaces will appear here'}</strong><span>{tab.value === 'pinned' ? 'Pin a recent workspace to keep it here.' : 'Open or save a .sail file to start the list.'}</span></div>
             ) : (
               <div class="recent-list">
                 <div class="recent-list-heading"><span>Name</span><span>Last modified</span><span /></div>
-                {visible.map((file) => (
+                {rows.map(({ file, record }) => record ? temporaryRow(record) : file && (
                   <div class="recent-row" key={file.id}>
                     <button class="recent-document" onClick={() => props.onOpen(file)}><Icon name="text" size={18} /><span><strong>{file.name}</strong><small>{file.reopenable ? 'Saved on this computer' : 'Browser file — open it again to relink'}</small></span></button>
                     <span class="recent-date" title={new Date(file.modified).toLocaleString()}>{relativeTime(file.modified)}</span>
@@ -106,6 +138,7 @@ export function HomeView(props: HomeProps) {
             )}
           </div>
         )}
+        </>}
       </div>
     </section>
   );

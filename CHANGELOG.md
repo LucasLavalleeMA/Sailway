@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Two startup modes, set in Preferences. Fresh (the default) opens a new workspace each session and
+  keeps unsaved ones as "New workspace N" on Home. Project reopens the workspace you were working on.
+- Scratchpad (desktop): a compact window with tabs, text and output, opened from its own Start menu
+  and desktop shortcut or with `sailway.exe --scratchpad`.
+- Sheet and Nodes ribbon tabs for the settings that apply to one view.
+
+### Changed
+
+- Honey keeps the dark ribbon and bars and uses shades of orange elsewhere.
+- Borders, table styles, Align decimals and Unit moved from Home to the Sheet tab; the node canvas
+  controls moved from View to the Nodes tab.
+
+### Fixed
+
+- The file you were editing is remembered after the app closes, so Save writes back to it.
+- Turning off "open on the Home page" now works.
+- Blank workspaces and untouched templates no longer ask you to save changes.
+
 ## 1.1.0 - 2026-12-18
 
 ### Added
