@@ -323,7 +323,7 @@ export class WorkspaceStore {
     this.selectedPlotId.value = id;
   }
 
-  updatePlot(id: string, patch: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'ySymbol' | 'series' | 'position' | 'size' | 'sheet' | 'settings'>>): void {
+  updatePlot(id: string, patch: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'ySymbol' | 'series' | 'position' | 'size' | 'sheet' | 'settings' | 'fit' | 'errorY' | 'errorX'>>): void {
     this.flushPaused();
     if (!this.calculatorMode || this.parseError.value) throw new Error('Fix the workspace text before changing a graph');
     const old = this.workspace.value.plots?.find((plot) => plot.id === id);
@@ -711,7 +711,13 @@ export class WorkspaceStore {
     // Graphs that plot a deleted variable go with it; everything else keeps working and just reports errors.
     const deletedNames = new Set(workspace.nodes.filter((node) => selected.has(node.id) && !retained.has(node.id)).flatMap((node) => node.outputs.map((cell) => cell.name)));
     for (const plot of workspace.plots ?? []) {
-      if ([plot.ySymbol, plot.xSymbol, ...plot.series.map((item) => item.ySymbol)].some((symbol) => deletedNames.has(symbol))) this.removePlot(plot.id);
+      if ([plot.ySymbol, plot.xSymbol, ...plot.series.map((item) => item.ySymbol)].some((symbol) => deletedNames.has(symbol))) { this.removePlot(plot.id); continue; }
+      // Error bars taken from a deleted variable are dropped; the chart stays.
+      const kept = (source: string | undefined) => (source && deletedNames.has(source) ? undefined : source);
+      const series = plot.series.map((item) => ({ ...item, errorY: kept(item.errorY), errorX: kept(item.errorX) }));
+      if (kept(plot.errorY) !== plot.errorY || kept(plot.errorX) !== plot.errorX || series.some((item, i) => item.errorY !== plot.series[i].errorY || item.errorX !== plot.series[i].errorX)) {
+        this.updatePlot(plot.id, { errorY: kept(plot.errorY), errorX: kept(plot.errorX), series });
+      }
     }
     workspace = this.workspace.value;
     const groups = workspace.groups.map((group) => ({

@@ -14,6 +14,19 @@ function flatten(value: unknown): unknown[] {
   return Array.isArray(item) ? item.flatMap((entry) => flatten(entry)) : [item];
 }
 
+/** Quantities as plain numbers in the unit of the first one, keeping the shape, so data with units can be fitted. */
+function magnitudes(value: unknown): unknown {
+  const first = flatten(value).find((item) => math.isUnit(item)) as math.Unit | undefined;
+  if (!first) return value;
+  const unit = first.formatUnits();
+  const convert = (item: unknown): unknown => {
+    const entry = plain(item);
+    if (Array.isArray(entry)) return entry.map(convert);
+    return math.isUnit(entry) ? (entry as math.Unit).toNumber(unit) : entry;
+  };
+  return convert(value);
+}
+
 /** A finite number, or a one-element array holding one. */
 function num(value: unknown, label: string): number {
   const flat = flatten(value);
@@ -292,7 +305,7 @@ function pairs(xs: number[], ys: number[]): [number[], number[]] {
 }
 
 export function polyfit(x: unknown, y: unknown, degree: unknown): number[] {
-  const all = [vec(x, 'polyfit: x'), vec(y, 'polyfit: y')];
+  const all = [vec(magnitudes(x), 'polyfit: x'), vec(magnitudes(y), 'polyfit: y')];
   const n = num(degree, 'polyfit: the degree');
   if (all[0].length !== all[1].length) throw new Error(`polyfit: x has ${all[0].length} values but y has ${all[1].length}.`);
   const [xs, ys] = pairs(all[0], all[1]);
@@ -303,7 +316,7 @@ export function polyfit(x: unknown, y: unknown, degree: unknown): number[] {
 
 function polyval(p: unknown, x: unknown): unknown {
   const coefficients = vec(p, 'polyval: the coefficients');
-  return mapDeep(x, (value) => coefficients.reduce((sum, c) => sum * value + c, 0));
+  return mapDeep(magnitudes(x), (value) => coefficients.reduce((sum, c) => sum * value + c, 0));
 }
 
 function polyder(p: unknown): number[] {
@@ -397,7 +410,7 @@ function lsqcurvefit(f: unknown, start: unknown, x: unknown, y: unknown): number
 }
 
 function rsquared(y: unknown, fitted: unknown): number {
-  const [ys, fs] = pairs(vec(y, 'rsquared: y'), vec(fitted, 'rsquared: the fitted values'));
+  const [ys, fs] = pairs(vec(magnitudes(y), 'rsquared: y'), vec(magnitudes(fitted), 'rsquared: the fitted values'));
   if (ys.length !== fs.length) throw new Error('rsquared: y and the fitted values must have the same length.');
   const mean = ys.reduce((sum, v) => sum + v, 0) / ys.length;
   const residual = ys.reduce((sum, v, i) => sum + (v - fs[i]) ** 2, 0), total = ys.reduce((sum, v) => sum + (v - mean) ** 2, 0);

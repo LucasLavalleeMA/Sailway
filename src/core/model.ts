@@ -67,9 +67,18 @@ export interface NodeGroup {
   calculatorAlias?: string;
 }
 
-export interface PlotSeries { ySymbol: string; label: string; color: string }
+/** What can be drawn along with a series. */
+export interface SeriesExtras {
+  /** Trendline type, such as `linear`. */
+  fit?: string;
+  /** Error bar sizes: a variable's symbol, a number, or a percentage such as `5%`. */
+  errorY?: string;
+  errorX?: string;
+}
 
-export interface PlotGraph {
+export interface PlotSeries extends SeriesExtras { ySymbol: string; label: string; color: string }
+
+export interface PlotGraph extends SeriesExtras {
   id: string;
   alias?: string;
   line: number;

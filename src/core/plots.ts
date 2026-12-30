@@ -1,8 +1,9 @@
 import { isUnit } from 'mathjs';
-import type { PlotGraph, Workspace } from './model';
+import type { PlotGraph, PlotSeries, Workspace } from './model';
 import { valueRows } from './grid';
 import { isBlank } from './blanks';
 import { variableLabel } from './charts';
+import { fitData, type FitType } from './fits';
 
 // Plotly settings follow TinClay, with Sailway's blue as the primary color.
 export const DEFAULT_PLOT_SETTINGS = {
@@ -59,13 +60,17 @@ export function isMatrixPlot(type: string): boolean {
 /** A number that can be drawn; NaN is a gap in the data and is left undrawn. */
 const isNumber = (value: unknown): value is number => typeof value === 'number' && (Number.isFinite(value) || Number.isNaN(value));
 
+/** Text for a Plotly label, which reads a few HTML tags. */
+const plain = (text: string) => text.replace(/</g, '‹').replace(/>/g, '›');
+
 /** Lines with more points than this draw without markers: thousands of markers merge into a thick band. */
 const DENSE_LINE = 1000;
 
 /** Build the same Plotly traces and axis behavior used by TinClay. */
 export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = false): { data: Record<string, unknown>[]; layout: Record<string, unknown> } {
   const s = plot.settings, matrix = isMatrixPlot(s.type);
-  const get = (symbol: string) => {
+  /** The variable's numbers; quantities come in `into` when given, else in the unit of the first one. */
+  const get = (symbol: string, into?: string) => {
     const cell = workspace.nodes.find((node) => node.source === 'calculator' && node.outputs.some((output) => output.name === symbol))?.outputs[0];
     if (!cell) throw new Error(symbol ? `Variable "${symbol}" is missing.` : 'Choose a Y variable to plot.');
     if (cell.error) throw new Error(`Variable ${symbol}: ${cell.error}`);
@@ -75,10 +80,27 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     // Quantities are plotted as their numbers, all in the unit of the first one.
     const first = rows[0]?.[0];
     if (!isUnit(first)) return rows;
-    const unit = first.formatUnits();
+    const unit = into || first.formatUnits();
     return rows.map((row) => row.map((value) => isUnit(value) ? isBlank(value) ? Number.NaN : value.toNumber(unit) : value));
   };
-  const entries = [{ ySymbol: plot.ySymbol, label: s.yName, color: s.lineColor }, ...(matrix ? [] : plot.series)];
+  const entries: PlotSeries[] = [{ ySymbol: plot.ySymbol, label: s.yName, color: s.lineColor, fit: plot.fit, errorY: plot.errorY, errorX: plot.errorX }, ...(matrix ? [] : plot.series)];
+  const unitOf = (symbol: string) => {
+    const value = workspace.nodes.find((node) => node.source === 'calculator' && node.outputs.some((output) => output.name === symbol))?.outputs[0]?.value;
+    const first = value === undefined ? undefined : valueRows(value)[0]?.[0];
+    return isUnit(first) ? first.formatUnits() : undefined;
+  };
+  /** Plotly error bars from a variable, a constant or a percentage of each value. */
+  const errorBars = (source: string | undefined, against: string, length: number) => {
+    if (!source) return undefined;
+    if (source.endsWith('%')) return { type: 'percent', value: Number(source.slice(0, -1)), visible: true };
+    if (Number.isFinite(Number(source))) return { type: 'constant', value: Number(source), visible: true };
+    const values = get(source, against ? unitOf(against) : undefined).flat();
+    if (values.length === 1) return { type: 'constant', value: values[0], visible: true };
+    if (values.length !== length) throw new Error(`Error bars from ${source} need one value per point.`);
+    if (!values.every(isNumber)) throw new Error(`Variable ${source} must contain numbers to be used as error bars.`);
+    return { type: 'data', array: values, visible: true };
+  };
+  const fits: Array<Record<string, unknown>> = [], notes: string[] = [];
   const named = (symbol: string) => (symbol ? variableLabel(workspace, symbol) : '');
   const ys = entries.map((entry) => get(entry.ySymbol));
   const flat = ys.map((rows) => rows.flat());
@@ -119,14 +141,30 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
       return { type: 'box', y: values, name, marker: { color: entry.color }, line: { color: entry.color, width: s.lineWidth }, opacity: s.opacity };
     }
     const xv = x ?? values.map((_, j) => j + 1), horizontal = s.type === 'bar' && s.barOrientation === 'h';
+    const bars = () => {
+      const along = errorBars(entry.errorY, entry.ySymbol, values.length), across = errorBars(entry.errorX, plot.xSymbol, values.length);
+      return { ...(along ? { [horizontal ? 'error_x' : 'error_y']: along } : {}), ...(across && !categoryX ? { [horizontal ? 'error_y' : 'error_x']: across } : {}) };
+    };
     if (xv.length !== values.length) throw new Error(`X and ${entry.ySymbol} must have the same number of values.`);
     if (!categoryX && !xv.every(isNumber)) throw new Error(`Variable ${plot.xSymbol} must contain numeric data.`);
     if (!categoryX) checkScale(horizontal ? values : xv, s.xScale, 'X');
     checkScale(horizontal ? xv : values, s.yScale, 'Y');
-    if (s.type === 'bar') return { type: 'bar', x: horizontal ? values : xv, y: horizontal ? xv : values, name, marker: { color: entry.color }, opacity: s.opacity, ...(horizontal ? { orientation: 'h' } : {}) };
+    if (entry.fit && !categoryX && !horizontal) {
+      try {
+        const fit = fitData(entry.fit as FitType, xv as number[], values as number[]);
+        const known = (xv as number[]).filter((v) => Number.isFinite(v));
+        const low = Math.min(...known), high = Math.max(...known);
+        const at = Array.from({ length: 200 }, (_, j) => (s.xScale === 'log' && low > 0 ? low * (high / low) ** (j / 199) : low + ((high - low) * j) / 199));
+        fits.push({ type: 'scatter', mode: 'lines', x: at, y: at.map(fit.predict), name: `${name} fit`, meta: i, showlegend: false, line: { color: entry.color, width: 1.5, dash: 'dash' }, hoverinfo: 'x+y+name' });
+        notes.push(`<span style="color:${entry.color}">${entries.length > 1 ? `${plain(name)}: ` : ''}${fit.equation}<br>R² = ${Number(fit.r2.toFixed(4))}</span>`);
+      } catch (error) {
+        notes.push(`${plain(name)}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (s.type === 'bar') return { type: 'bar', ...bars(), x: horizontal ? values : xv, y: horizontal ? xv : values, name, marker: { color: entry.color }, opacity: s.opacity, ...(horizontal ? { orientation: 'h' } : {}) };
     // WebGL draws large series without stalling the page; SVG keeps area fills and spline shapes for small ones.
     const webgl = values.length > 5000 && s.type !== 'area' && s.lineShape !== 'spline';
-    return { type: webgl ? 'scattergl' : 'scatter', x: xv, y: values, name, mode: s.type === 'scatter' ? 'markers' : s.showMarkers && values.length <= DENSE_LINE ? 'lines+markers' : 'lines', marker, line: { color: entry.color, width: s.lineWidth, dash: s.lineDash, shape: s.lineShape }, opacity: s.opacity, ...(s.type === 'area' ? { fill: 'tozeroy' } : {}) };
+    return { type: webgl ? 'scattergl' : 'scatter', ...bars(), x: xv, y: values, name, mode: s.type === 'scatter' ? 'markers' : s.showMarkers && values.length <= DENSE_LINE ? 'lines+markers' : 'lines', marker, line: { color: entry.color, width: s.lineWidth, dash: s.lineDash, shape: s.lineShape }, opacity: s.opacity, ...(s.type === 'area' ? { fill: 'tozeroy' } : {}) };
   });
   const range = (min: number | undefined, max: number | undefined, scale: string, reverse: boolean) => {
     if (min === undefined && max === undefined) return undefined;
@@ -146,7 +184,10 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
   const xa = axis(xLabel, categoryX || categoricalBars && !horizontal ? 'category' : s.xScale, s.xMin, s.xMax, s.xReverse, s.xTickAngle);
   const ya = axis(yLabel, categoricalBars && horizontal ? 'category' : s.yScale, s.yMin, s.yMax, s.yReverse, s.yTickAngle);
   const background = s.transparentBackground ? 'rgba(0,0,0,0)' : s.background || (dark ? '#2b2b2f' : '#ffffff');
-  return { data, layout: { autosize: true, margin: { l: 50, r: 12, t: s.showTitle ? 40 : 12, b: 42 }, title: { text: s.showTitle ? plot.title : '' }, paper_bgcolor: background, plot_bgcolor: background, font: { family: 'Segoe UI, sans-serif', size: s.fontSize, color: dark ? '#e5dada' : '#705b5c' }, xaxis: xa, yaxis: ya,
+  data.push(...fits);
+  return { data, layout: { ...(notes.length ? { annotations: [{ xref: 'paper', yref: 'paper', x: 0.02, y: 0.98, xanchor: 'left', yanchor: 'top', showarrow: false, align: 'left', text: notes.join('<br>'), bgcolor: dark ? 'rgba(43,43,47,0.8)' : 'rgba(255,255,255,0.8)' }],
+    // The equations sit at the top left, so the legend moves to the opposite corner of the plot.
+    legend: { x: 0.98, y: 0.02, xanchor: 'right', yanchor: 'bottom', bgcolor: dark ? 'rgba(43,43,47,0.8)' : 'rgba(255,255,255,0.8)' } } : {}), autosize: true, margin: { l: 50, r: 12, t: s.showTitle ? 40 : 12, b: 42 }, title: { text: s.showTitle ? plot.title : '' }, paper_bgcolor: background, plot_bgcolor: background, font: { family: 'Segoe UI, sans-serif', size: s.fontSize, color: dark ? '#e5dada' : '#705b5c' }, xaxis: xa, yaxis: ya,
     ...(s.type === 'surface' ? { scene: { xaxis: xa, yaxis: ya, zaxis: axis(s.zLabel || named(plot.ySymbol), s.zScale, s.zMin, s.zMax, s.zReverse) } } : {}),
     showlegend: s.showLegend, barmode: s.barMode, bargap: s.barGap, uirevision: `${plot.id}:${s.type}:${s.xScale}:${s.yScale}:${s.zScale}:${s.xMin}:${s.xMax}:${s.yMin}:${s.yMax}:${s.zMin}:${s.zMax}:${s.xReverse}:${s.yReverse}:${s.zReverse}` } };
 }

@@ -2,10 +2,11 @@ import { CELL_FORMAT_KEYS, applyRangesFormat, cellFormatFromOptions, cellFormatL
 import type { CellFormat } from './model';
 import { SPREADSHEET_SCOPE } from './spreadsheetFunctions';
 import { mayHaveGaps, withBlanks } from './blanks';
+import { FIT_TYPES } from './fits';
 import { DEGREE_FUNCTIONS, parseAngleModeLine, type AngleMode } from './angles';
 import * as math from 'mathjs';
 import { UNIT_SCOPE, isUnitName, unitSymbols, withUnits } from './units';
-import type { GraphNode, NodeGroup, PlotGraph, PlotSeries, VariableFormat, Workspace, Wire } from './model';
+import type { GraphNode, NodeGroup, PlotGraph, PlotSeries, SeriesExtras, VariableFormat, Workspace, Wire } from './model';
 import { textToWorkspace } from './parser';
 import { inferDagLayout } from './layout';
 import { DEFAULT_PLOT_SETTINGS, validatePlotSetting, type PlotSettings } from './plots';
@@ -211,14 +212,43 @@ function commandFromLine(line: string, lineNumber: number): Command | undefined 
   return { line: lineNumber, alias: match[1], members, options };
 }
 
-type PlotCommand = { alias?: string; y: string; series: PlotSeries[]; options: Map<string, string> };
+type PlotCommand = { alias?: string; y: string; series: PlotSeries[]; seriesOptions: Array<Map<string, string>>; options: Map<string, string> };
+
+const EXTRA_KEYS = ['fit', 'errorY', 'errorX'] as const;
+
+/** `fit="linear"`, `errorY=sd`, `errorY=0.5` and `errorY="5%"`, checked. */
+function seriesExtras(options: Map<string, string>, defined: (symbol: string) => boolean): SeriesExtras {
+  const extras: SeriesExtras = {};
+  for (const key of EXTRA_KEYS) {
+    const source = options.get(key);
+    if (source === undefined) continue;
+    if (key === 'fit') {
+      const type = stringValue(source);
+      if (!(FIT_TYPES as readonly string[]).includes(type)) throw new Error(`fit must be one of ${FIT_TYPES.join(', ')}`);
+      extras.fit = type;
+    } else if (identifier.test(source)) {
+      if (!defined(source)) throw new Error(`"${source}" must be defined before Graph`);
+      extras[key] = source;
+    } else {
+      let value: unknown;
+      try { value = math.evaluate(source); } catch { value = undefined; }
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) extras[key] = String(value);
+      else if (typeof value === 'string' && /^\d+(\.\d+)?%$/.test(value)) extras[key] = value;
+      else throw new Error(`${key} must be a variable, a number or a percentage such as "5%"`);
+    }
+  }
+  return extras;
+}
+
+const extraSource = (key: (typeof EXTRA_KEYS)[number], value: string) => (key === 'fit' || value.endsWith('%') ? JSON.stringify(value) : value);
+const extraArguments = (extras: SeriesExtras) => EXTRA_KEYS.flatMap((key) => (extras[key] ? [`${key}=${extraSource(key, extras[key]!)}`] : []));
 
 function plotCommandFromLine(line: string): PlotCommand | undefined {
   const match = /^(?:([A-Za-z][A-Za-z0-9_]*)\s*=\s*)?Graph\s*\(([\s\S]*)\)\s*$/.exec(line.trim());
   if (!match) return undefined;
   const args = splitArguments(match[2]), y = args.shift() ?? '';
   if (!identifier.test(y)) throw new Error('Graph needs a Y variable as its first argument');
-  const series: PlotSeries[] = [], options = new Map<string, string>();
+  const series: PlotSeries[] = [], seriesOptions: Array<Map<string, string>> = [], options = new Map<string, string>();
   for (const arg of args) {
     const option = /^([A-Za-z][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(arg);
     if (option) {
@@ -228,14 +258,20 @@ function plotCommandFromLine(line: string): PlotCommand | undefined {
     }
     const seriesMatch = /^Series\s*\(([\s\S]*)\)$/.exec(arg);
     if (!seriesMatch || options.size) throw new Error(`Invalid Graph argument "${arg}"`);
-    const parts = splitArguments(seriesMatch[1]);
+    const parts: string[] = [], extras = new Map<string, string>();
+    for (const part of splitArguments(seriesMatch[1])) {
+      const named = /^(fit|errorY|errorX)\s*=\s*([\s\S]+)$/.exec(part.trim());
+      if (named) extras.set(named[1], named[2].trim());
+      else parts.push(part);
+    }
     if (!identifier.test(parts[0] ?? '') || parts.length > 3) throw new Error('Series requires a variable, optional label, and optional color');
+    seriesOptions.push(extras);
     const label = parts[1] === undefined ? '' : stringValue(parts[1]);
     const color = parts[2] === undefined ? '#49838a' : stringValue(parts[2]);
     if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Series color must be a hex color');
     series.push({ ySymbol: parts[0], label, color });
   }
-  return { alias: match[1], y, series, options };
+  return { alias: match[1], y, series, seriesOptions, options };
 }
 
 /** Replaces one graph statement without changing unrelated commands or unchanged expressions. */
@@ -256,6 +292,10 @@ export function writePlotCommand(text: string, plot: PlotGraph, previous?: PlotG
   }
   if (!previous || plot.position.x !== previous.position.x || plot.position.y !== previous.position.y) options.set('pos', `(${plot.position.x}, ${plot.position.y})`);
   if (!previous || plot.size.width !== previous.size.width || plot.size.height !== previous.size.height) options.set('size', `(${plot.size.width}, ${plot.size.height})`);
+  for (const key of EXTRA_KEYS) {
+    if (previous && plot[key] === previous[key]) continue;
+    if (plot[key]) options.set(key, extraSource(key, plot[key]!)); else options.delete(key);
+  }
   const sameSheet = previous && previous.sheet?.col === plot.sheet?.col && previous.sheet?.row === plot.sheet?.row && previous.sheet?.cols === plot.sheet?.cols && previous.sheet?.rows === plot.sheet?.rows;
   if (!sameSheet) {
     if (plot.sheet) { options.set('cell', `(${plot.sheet.col}, ${plot.sheet.row})`); options.set('span', `(${plot.sheet.cols}, ${plot.sheet.rows})`); }
@@ -279,11 +319,21 @@ export function writePlotCommand(text: string, plot: PlotGraph, previous?: PlotG
   if (previous) for (const key of Object.keys(previous.settings)) {
     if (!(key in plot.settings)) options.delete(key);
   }
-  const args = [plot.ySymbol, ...plot.series.map((s) => `Series(${s.ySymbol}, ${JSON.stringify(s.label)}, ${JSON.stringify(s.color)})`),
+  const args = [plot.ySymbol, ...plot.series.map((s) => `Series(${[s.ySymbol, JSON.stringify(s.label), JSON.stringify(s.color), ...extraArguments(s)].join(', ')})`),
     ...[...options].map(([key, value]) => `${key}=${value}`)];
   const statement = `${plot.alias ? `${plot.alias} = ` : ''}Graph(${args.join(', ')})`;
-  if (index >= 0) lines[index] = `${code.match(/^\s*/)?.[0] ?? ''}${statement}${comment ? ` ${comment}` : ''}`;
-  else {
+  if (index >= 0) {
+    lines[index] = `${code.match(/^\s*/)?.[0] ?? ''}${statement}${comment ? ` ${comment}` : ''}`;
+    // A graph now using a variable defined further down moves to the end, below that definition.
+    const used = new Set([plot.ySymbol, plot.xSymbol, plot.errorY, plot.errorX, ...plot.series.flatMap((s) => [s.ySymbol, s.errorY, s.errorX])]);
+    if (lines.slice(index + 1).some((line) => used.has(DEFINITION_LINE.exec(splitComment(line)[0])?.[1] ?? ''))) {
+      const own = plot.alias ? new RegExp(`^\\s*${plot.alias}\\.[A-Za-z]+\\s*=`) : undefined;
+      const moved = lines.filter((line, i) => i === index || own?.test(splitComment(line)[0]));
+      const rest = lines.filter((line) => !moved.includes(line));
+      while (rest.length && !rest[rest.length - 1].trim()) rest.pop();
+      lines.splice(0, lines.length, ...rest, ...moved);
+    }
+  } else {
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     lines.push(statement);
   }
@@ -362,7 +412,7 @@ function createCalculatorReader(metadata: Workspace) {
     try {
       const plotCommand = plotCommandFromLine(line);
       if (plotCommand) {
-        const { alias, y, series, options } = plotCommand;
+        const { alias, y, series, seriesOptions, options } = plotCommand;
         if (alias && (definitions.has(alias) || aliases.has(alias) || plotAliases.has(alias))) throw new Error(`"${alias}" is defined more than once`);
         const x = options.get('x') ?? '';
         for (const symbol of [y, ...series.map((item) => item.ySymbol), ...(x ? [x] : [])]) {
@@ -379,7 +429,7 @@ function createCalculatorReader(metadata: Workspace) {
         }
         const settings: PlotSettings = { ...DEFAULT_PLOT_SETTINGS };
         for (const [key, expression] of options) {
-          if (['x', 'pos', 'size', 'name', 'cell', 'span'].includes(key)) continue;
+          if (['x', 'pos', 'size', 'name', 'cell', 'span', ...EXTRA_KEYS].includes(key)) continue;
           let value: unknown;
           const parsed = math.parse(expression);
           parsed.traverse((child) => {
@@ -394,7 +444,9 @@ function createCalculatorReader(metadata: Workspace) {
           Object.assign(settings, { [key]: value });
         }
         const plot: PlotGraph = { id: alias ? `plot-${alias}` : `plot-line-${lineNumber}`, line: lineNumber, ...(alias ? { alias } : {}),
-          title: options.has('name') ? stringValue(options.get('name')!) : alias ?? 'Graph', xSymbol: x, ySymbol: y, series,
+          title: options.has('name') ? stringValue(options.get('name')!) : alias ?? 'Graph', xSymbol: x, ySymbol: y,
+          series: series.map((item, i) => ({ ...item, ...seriesExtras(seriesOptions[i], (symbol) => definitions.has(symbol)) })),
+          ...seriesExtras(options, (symbol) => definitions.has(symbol)),
           position: { x: pos[0], y: pos[1] }, size: { width: size[0], height: size[1] }, ...(sheet ? { sheet } : {}), settings };
         plots.push(plot);
         if (alias) plotAliases.set(alias, plot);

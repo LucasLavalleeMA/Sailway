@@ -55,6 +55,20 @@ numbers. The chart is written to the text as a `Graph(...)` line and sits beside
   and colors. The gear opens every setting.
 - Drag the header to move a chart and its corner to resize it.
 
+### Trendlines and error bars
+
+Open the chart editor (the pencil, or click a data point). Each series has:
+
+- **Trendline**: linear, quadratic, cubic, exponential, power or logarithmic, drawn dashed with its
+  equation and R². Blank cells are left out. As in Excel, exponential and power fits are fitted to the
+  logarithms and their R² is measured there.
+- **Add fit to text**: writes the coefficients and R² as variables, such as `d_fit = polyfit(t, d, 1)`,
+  so other formulas can use them. It appears once the chart has x values.
+- **Y and X error bars**: a column of uncertainties, one number, or a percentage such as `5%`.
+
+In the text these are `fit="linear"`, `errorY=sigma` and `errorX="5%"`, on `Graph(...)` for the first
+series and inside `Series(...)` for the others.
+
 ## CSV
 
 Use Import on Home or the File tab, or drop a `.csv` file onto the sheet. Each column becomes a

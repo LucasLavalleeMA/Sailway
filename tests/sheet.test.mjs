@@ -556,3 +556,43 @@ test('statistics by matrix dimension and fits skip blank cells', () => {
   const p = sheet.sheetColumns(s.workspace.value).find((c) => c.name === 'p').values;
   assert.ok(Math.abs(p[0] - 2) < 1e-9 && Math.abs(p[1] - 1) < 1e-9);
 });
+
+const fitsModule = await bundle('src/core/fits.ts', 'fits');
+const plotsModule = await bundle('src/core/plots.ts', 'plots');
+
+test('trendlines report the equation and R squared, leaving blanks out', () => {
+  const line = fitsModule.fitData('linear', [0, 1, 2, NaN, 4], [1, 3, 5, 7, 9]);
+  assert.equal(line.equation, 'y = 2x + 1');
+  assert.equal(line.r2, 1);
+  assert.equal(fitsModule.fitData('quadratic', [-1, 0, 1, 2], [1, 0, 1, 4]).predict(3).toFixed(6), '9.000000');
+  assert.equal(fitsModule.fitData('power', [1, 2, 4], [3, 12, 48]).equation, 'y = 3·x^2');
+  assert.equal(fitsModule.fitData('exponential', [0, 1, 2], [2, 2 * Math.E, 2 * Math.E ** 2]).equation, 'y = 2·e^(1x)');
+  assert.throws(() => fitsModule.fitData('power', [0, 1], [1, 2]), /above zero/);
+});
+
+test('a chart keeps its trendline and error bars in the text and draws them', () => {
+  const s = store('t = [0, 1, 2]\nd = [1, 3, 5]\nGraph1 = Graph(d, x=t)\nsd = [0.1, 0.2, 0.3]\n');
+  const [plot] = s.workspace.value.plots;
+  s.updatePlot(plot.id, { fit: 'linear', errorY: 'sd', errorX: '5%' });
+  // The graph moved below the error bar data it now uses.
+  assert.match(s.text.value, /sd = \[0\.1, 0\.2, 0\.3\]\nGraph1 = Graph\(d, x=t[^\n]*fit="linear", errorY=sd, errorX="5%"/);
+  const saved = s.workspace.value.plots[0];
+  assert.deepEqual([saved.fit, saved.errorY, saved.errorX], ['linear', 'sd', '5%']);
+  const figure = plotsModule.makePlotFigure(saved, s.workspace.value);
+  assert.deepEqual(figure.data[0].error_y.array, [0.1, 0.2, 0.3]);
+  assert.equal(figure.data[0].error_x.value, 5);
+  assert.equal(figure.data.length, 2);
+  assert.match(figure.layout.annotations[0].text, /y = 2x \+ 1<br>R² = 1/);
+  s.updatePlot(saved.id, { series: [{ ySymbol: 'sd', label: '', color: '#d9534f', fit: 'linear', errorY: '0.5' }] });
+  assert.match(s.text.value, /Series\(sd, "", "#d9534f", fit="linear", errorY=0\.5\)/);
+  assert.equal(s.workspace.value.plots[0].series[0].errorY, '0.5');
+  s.removeNodes([s.workspace.value.nodes.find((node) => node.outputs[0]?.name === 't').id]);
+  assert.equal(s.workspace.value.plots.length, 0);
+});
+
+test('fits accept quantities and work in the unit of the first value', () => {
+  const s = store('t = [0, 1, 2] s\nx = [1, 3, 5] m\np = polyfit(t, x, 1)\nr = rsquared(x, polyval(p, t))\n');
+  const value = (name) => s.workspace.value.nodes.find((node) => node.outputs[0]?.name === name).outputs[0];
+  assert.deepEqual(value('p').value.map((v) => Number(v.toFixed(9))), [2, 1]);
+  assert.equal(Number(value('r').value.toFixed(9)), 1);
+});
