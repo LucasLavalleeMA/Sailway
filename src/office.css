@@ -657,3 +657,27 @@ input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; }
 .scratchpad .pane-divider { display: none; }
 .temporary-note { margin: 0 0 8px; color: var(--ink-soft); font-size: 12px; }
 :is(.theme-dark, .theme-honey) .temporary-note { color: var(--t-muted); }
+
+/* Data import preview. */
+.help-modal.import-dialog { width: min(900px, 100%); color: #202020; font-size: 13px; }
+:is(.theme-dark, .theme-honey) .help-modal.import-dialog { color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .import-dialog .dialog-actions button:not(.primary) { border-color: var(--t-line); background: var(--t-cell); color: var(--t-text); }
+.import-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; }
+.import-dialog > header strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-dialog > header button { border: 0; background: transparent; color: inherit; font-size: 18px; cursor: pointer; }
+.import-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 0 18px 10px; }
+.import-options label, .import-check { display: flex; align-items: center; gap: 5px; }
+.import-options input[type=number] { width: 64px; }
+.import-dialog input:not([type=checkbox]), .import-dialog select { box-sizing: border-box; height: 26px; padding: 2px 6px; border: 1px solid #8888; border-radius: 3px; background: transparent; color: inherit; }
+.import-dialog option { background: #fff; color: #202020; }
+.import-all { display: flex; gap: 6px; margin-left: auto; }
+.import-all button { padding: 3px 8px; border: 1px solid #8888; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }
+.import-preview { flex: 1; min-height: 120px; overflow: auto; margin: 0 18px; border: 1px solid #8886; }
+.import-preview table { border-collapse: collapse; }
+.import-preview th, .import-preview td { min-width: 130px; max-width: 220px; padding: 4px 6px; border: 1px solid #8886; text-align: left; }
+.import-preview th { position: sticky; top: 0; background: var(--t-bg, #f3f2f1); font-weight: normal; vertical-align: top; }
+.import-preview th input:not([type=checkbox]), .import-preview th select { display: block; width: 100%; margin-top: 4px; }
+.import-preview td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-preview .import-off { opacity: .4; }
+.import-preview th.import-off { opacity: 1; }
+.import-note { padding: 8px 18px 0; }

@@ -11,6 +11,8 @@
 - Sheet and Nodes ribbon tabs for the settings that apply to one view.
 - Charts from a selection: select columns and choose Chart. Titles, axis titles and legend names are
   edited by clicking them, and clicking a data point edits the series.
+- Importing CSV, TSV or Excel files shows a preview first: separator, title lines, units row, decimal
+  comma, and which columns to keep with what names and units.
 - Column tools above the sheet: formula column, statistics, sort and filter (with the new
   `where(values, condition)` function), and totals for the selected cells.
 - Trendlines (linear, polynomial, exponential, power, logarithmic) with equation and R², and error

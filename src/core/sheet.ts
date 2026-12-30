@@ -251,7 +251,7 @@ export function parseClipboard(text: string): string[][] {
 }
 
 /** Minimal RFC 4180 CSV parser (quotes, doubled quotes, embedded commas/newlines). */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [], field = '', quoted = false;
   const input = text.replace(/^\uFEFF/, '');
@@ -260,7 +260,7 @@ export function parseCsv(text: string): string[][] {
     if (quoted) {
       if (c === '"' && input[i + 1] === '"') { field += '"'; i++; } else if (c === '"') quoted = false; else field += c;
     } else if (c === '"') quoted = true;
-    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === delimiter) { row.push(field); field = ''; }
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && input[i + 1] === '\n') i++;
       row.push(field); rows.push(row); row = []; field = '';

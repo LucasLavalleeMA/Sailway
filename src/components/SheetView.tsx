@@ -6,7 +6,7 @@ import { signal, useSignal, type Signal } from '@preact/signals';
 import type { CellFormat, GridRange } from '../core/model';
 import { cellFormatStyle, cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
 import { WorkspaceStore } from '../core';
-import { elementwise, filterDefinitions, selectionStats, sortTable, statDefinitions, STATS, type FilterTest } from '../core/columnTools';
+import { clearPlotsOfColumns, elementwise, filterDefinitions, selectionStats, sortTable, statDefinitions, STATS, type FilterTest } from '../core/columnTools';
 import { FilterForm, FormulaForm, StatsReadout } from './ColumnTools';
 import { appendCalculatorExpression } from '../core/calculator';
 import type { ChartKind } from '../core/charts';
@@ -401,22 +401,9 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   const notice = useSignal('');
   const taken = () => new Set([...usedNames(), ...store.workspace.value.nodes.flatMap((node) => node.outputs.map((cell) => cell.name))]);
 
-  /** Charts sitting where new columns landed step to the right of them. */
-  const clearOfColumns = (names: string[]) => {
-    const all = sheetColumns(store.workspace.value);
-    const added = all.filter((column) => names.includes(column.name));
-    if (!added.length) return;
-    const edge = Math.max(...all.map((column) => column.gridCol)) + 2;
-    for (const plot of store.workspace.value.plots ?? []) {
-      const rect = plot.sheet;
-      if (!rect || !added.some((column) => column.gridCol >= rect.col && column.gridCol < rect.col + rect.cols && column.gridRow + column.rowCount >= rect.row)) continue;
-      store.updatePlot(plot.id, { sheet: { ...rect, col: edge } });
-    }
-  };
-
   /** Adds lines to the text and selects the first column they made. */
   const addColumns = (lines: string[], names: string[]) => {
-    store.transaction(() => { createVariables(lines); clearOfColumns(names); });
+    store.transaction(() => { createVariables(lines); clearPlotsOfColumns(store, names); });
     const made = sheetColumns(store.workspace.value).find((column) => column.name === names[0]);
     if (!made) return;
     if (made.cell.error) throw new Error(made.cell.error);
@@ -463,7 +450,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     try {
       const chosen = choice === 'Summary' ? ['mean', 'std', 'min', 'max'] : STATS.filter(([label]) => label === choice).map(([, fn]) => fn);
       const { lines, names } = statDefinitions(selectedColumnList(), chosen, taken());
-      store.transaction(() => { createVariables(lines); clearOfColumns(names); });
+      store.transaction(() => { createVariables(lines); clearPlotsOfColumns(store, names); });
       notice.value = `Added ${names.join(', ')}`;
     } catch (error) { fail(error); }
   };
@@ -1062,7 +1049,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         onScroll={onSheetScroll}
         onKeyDown={onKeyDown}
         onDragOver={(event) => { if (onCsv && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
-        onDrop={(event) => { const file = event.dataTransfer?.files?.[0]; if (onCsv && file && /\.csv$/i.test(file.name)) { event.preventDefault(); onCsv(file); } }}
+        onDrop={(event) => { const file = event.dataTransfer?.files?.[0]; if (onCsv && file && /\.(csv|tsv|txt|xlsx|xlsm)$/i.test(file.name)) { event.preventDefault(); onCsv(file); } }}
         onCopy={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); }}
         onCut={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); clearSelection(); }}
         onPaste={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); pasteText(event.clipboardData?.getData('text/plain') ?? ''); }}

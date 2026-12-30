@@ -640,3 +640,31 @@ test('filtering copies the matching rows and statistics are written as named val
   assert.deepEqual(stats.lines, ['d_mean = mean(d)', 'd_max = max(d)']);
   assert.deepEqual(tools.selectionStats([1, NaN, 'x', 5]), { count: 2, sum: '6', average: '3', min: '1', max: '5' });
 });
+
+const importer = await bundle('src/core/importData.ts', 'importData');
+
+test('a data file with a title block, units row and gaps imports as named columns', () => {
+  const csv = 'Lab 3 export\n\nTime;Temp;Run name;Note\ns;°C;;\n0;20,5;a;x\n1;NA;b;\n2;1.022,5;c;z\n';
+  const delimiter = importer.detectDelimiter(csv);
+  assert.equal(delimiter, ';');
+  const rows = importer.parseDelimited(csv, delimiter);
+  const options = importer.guessOptions(rows, delimiter);
+  assert.deepEqual(options, { skip: 1, header: true, unitsRow: true, decimalComma: true });
+  const columns = importer.describeColumns(rows, options);
+  assert.deepEqual(columns.map((c) => [c.name, c.unit, c.type]), [['Time', 's', 'number'], ['Temp', '°C', 'number'], ['Run name', '', 'text'], ['Note', '', 'text']]);
+  columns[3].include = false;
+  const lines = importer.importDefinitions(rows, options, columns, new Set());
+  assert.deepEqual(lines, ['Time = [0,1,2]', 'Time.Unit = "s"', 'Temp = [20.5,"",1022.5]', 'Temp.Unit = "°C"', 'Rn = ["a","b","c"]', 'Rn.name = "Run name"']);
+  const s = store(`${lines.join('\n')}\n`);
+  assert.deepEqual(sheet.sheetColumns(s.workspace.value).map((c) => c.label), ['Time', 'Temp', 'Run name']);
+});
+
+test('headers with units in brackets and thousands separators are understood', () => {
+  const rows = importer.parseDelimited('Mass (kg),"Count"\n1.5,"1,200"\n2,oops\n3,4\n4,5\n5,6\n6,7\n', ',');
+  const options = importer.guessOptions(rows, ',');
+  assert.equal(options.unitsRow, false);
+  const columns = importer.describeColumns(rows, options);
+  assert.deepEqual(columns.map((c) => [c.name, c.unit]), [['Mass', 'kg'], ['Count', '']]);
+  assert.equal(importer.unreadable(rows, options, columns), 1);
+  assert.equal(importer.importDefinitions(rows, options, columns, new Set())[2], 'Count = [1200,"",4,5,6,7]');
+});

@@ -43,6 +43,19 @@ the lines this writes.
 Units appear as a small badge in the header. Decimal alignment lines up the decimal points of numbers
 in a block. Formats move with a block when it is moved or swapped.
 
+## Importing data
+
+**Import** (Home, Insert, or drop a file on the sheet) takes CSV, TSV, text and Excel files and shows
+the first rows before adding anything. In the preview you can:
+
+- set the separator, skip title lines above the table, and say whether there is a row of names and a
+  row of units, and whether a comma is the decimal point (these are guessed for you);
+- untick columns you do not want, rename them, give them units, and choose numbers or text.
+
+A header such as `Temp (C)` becomes the name `Temp` with the unit `C`. Empty cells, `NA`, `N/A`,
+`NaN`, `#N/A`, `null` and `-` become blank cells. **Link data** still connects a file so that
+**Refresh** can reload it.
+
 ## Column tools
 
 The bar above the sheet works on columns without any syntax; everything it does is written to the

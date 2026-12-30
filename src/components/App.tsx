@@ -22,7 +22,10 @@ import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, relat
 import { CHART_CHOICES, SheetView, sheetSelection, type SheetActions } from './SheetView';
 import { chartFromColumns, type ChartKind } from '../core/charts';
 import { TABLE_STYLES, cellFormatStyle, cellKey, formatSelection, formatTableSelection, type TableStyle } from '../core/cellFormat';
-import { csvToDefinitions, formatNumber, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
+import { formatNumber, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
+import { importDefinitions, type ImportColumn, type ImportOptions } from '../core/importData';
+import { ImportDialog } from './ImportDialog';
+import { clearPlotsOfColumns } from '../core/columnTools';
 import { FUNCTION_HELP, mathFunctionHelp } from '../core/spreadsheetFunctions';
 import { calculatorToWorkspace, renameSymbolInLines } from '../core/calculator';
 
@@ -1770,18 +1773,29 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
 
   const baseName = () => documentName().replace(/\.[^.]+$/, '');
 
-  const importCsv = async (file: File) => {
+  /** The file being previewed before its columns are added. */
+  const importing = useSignal<File | null>(null);
+  const importCsv = (file: File) => {
+    if (store.parseError.value) { fail(new Error('Fix the workspace text before importing')); return; }
+    importing.value = file;
+  };
+  const finishImport = (rows: string[][], options: ImportOptions, columns: ImportColumn[]) => {
     try {
-      if (store.parseError.value) throw new Error('Fix the workspace text before importing');
-      const rows = parseCsv(await file.text());
-      if (!rows.length) throw new Error('The CSV file is empty');
       const used = new Set(store.workspace.value.nodes.flatMap((node) => [node.title, ...node.outputs.map((cell) => cell.name)]));
       let text = store.text.value;
-      for (const definition of csvToDefinitions(rows, used)) text = appendCalculatorExpression(text, definition);
-      if (!store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not import CSV');
+      const definitions = importDefinitions(rows, options, columns, used);
+      for (const definition of definitions) text = appendCalculatorExpression(text, definition);
+      const names = definitions.filter((line) => /^\w+ = /.test(line)).map((line) => line.slice(0, line.indexOf(' ')));
+      store.transaction(() => {
+        if (!store.replaceFromText(text)) throw new Error(store.parseError.value ?? 'Could not import the file');
+        clearPlotsOfColumns(store, names);
+      });
+      // Show what arrived: the sheet scrolls to the selected variable.
+      selectedVar.value = store.workspace.value.nodes.find((node) => node.outputs[0]?.name === names[0])?.id ?? selectedVar.value;
+      importing.value = null;
       leaveHome();
       operationError.value = '';
-    } catch (error) { fail(error); }
+    } catch (error) { importing.value = null; fail(error); }
   };
 
   const linking = useSignal(false);
@@ -2003,10 +2017,11 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
         event.currentTarget.value = '';
         if (file) void openFile(file);
       }} />
-      <input ref={csvInputRef} type="file" accept=".csv,text/csv" hidden onChange={(event) => {
+      {importing.value && <ImportDialog file={importing.value} onImport={finishImport} onClose={() => { importing.value = null; }} />}
+      <input ref={csvInputRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,text/csv" hidden onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
-        if (file) void importCsv(file);
+        if (file) importCsv(file);
       }} />
       {!compact && <RibbonTabs tab={ribbonTab.value} onTab={(tab) => { ribbonTab.value = tab; }} collapsed={ribbonCollapsed.value} onToggle={() => { ribbonCollapsed.value = !ribbonCollapsed.value; }} />}
       {!compact && !ribbonCollapsed.value && (
@@ -2397,7 +2412,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
           )}
         </section>
         <div class={`sheet-pane ${paneProps('sheet').hiddenClass}`} style={paneProps('sheet').style}>
-          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onGraphSettings={openGraph} onChart={insertChart} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
+          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onGraphSettings={openGraph} onChart={insertChart} onCsv={importCsv} onError={(message) => { operationError.value = message; }} />
         </div>
         {graphOpen.value && <div class={`graph-pane ${paneProps('graph').hiddenClass}`} style={paneProps('graph').style}><GraphPanel store={store} onClose={closeGraph} /></div>}
 

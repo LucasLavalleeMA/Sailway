@@ -2,7 +2,8 @@ import * as math from 'mathjs';
 import { isUnit, type MathNode } from 'mathjs';
 import { isBlank } from './blanks';
 import { joinSources, literalSources } from './grid';
-import { entrySource, formatValue, sanitizeName, type SheetColumn } from './sheet';
+import { entrySource, formatValue, sanitizeName, sheetColumns, type SheetColumn } from './sheet';
+import type { WorkspaceStore } from './store';
 
 /**
  * The work behind the sheet's column buttons. Each one produces ordinary Sailway text, so the result
@@ -147,6 +148,19 @@ export function statDefinitions(columns: SheetColumn[], functions: string[], use
   }
   if (!lines.length) throw new Error('Select a column of numbers');
   return { lines, names };
+}
+
+/** Charts sitting where new columns landed step to the right of them. */
+export function clearPlotsOfColumns(store: WorkspaceStore, names: string[]): void {
+  const all = sheetColumns(store.workspace.value);
+  const added = all.filter((column) => names.includes(column.name));
+  if (!added.length) return;
+  const edge = Math.max(...all.map((column) => column.gridCol)) + 2;
+  for (const plot of store.workspace.value.plots ?? []) {
+    const rect = plot.sheet;
+    if (!rect || !added.some((column) => column.gridCol >= rect.col && column.gridCol < rect.col + rect.cols && column.gridRow + column.rowCount >= rect.row)) continue;
+    store.updatePlot(plot.id, { sheet: { ...rect, col: edge } });
+  }
 }
 
 export interface SelectionStats { count: number; sum: string; average: string; min: string; max: string }
