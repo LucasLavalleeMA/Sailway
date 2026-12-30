@@ -19,7 +19,8 @@ import { endSession, listTemporary, newSlot, PROJECT_SLOT, readRecord, recordLab
 import type { DocumentMeta, OpenDocument, Shell } from './shell';
 import { type Template } from '../core/templates';
 import { deleteHandle, getHandle, idForHandle, putHandle, readRecentFiles, relativeTime, rememberFile, sortRecent, writeRecentFiles, type RecentFile } from '../recentFiles';
-import { SheetView, sheetSelection, type SheetActions } from './SheetView';
+import { CHART_CHOICES, SheetView, sheetSelection, type SheetActions } from './SheetView';
+import { chartFromColumns, type ChartKind } from '../core/charts';
 import { TABLE_STYLES, cellFormatStyle, cellKey, formatSelection, formatTableSelection, type TableStyle } from '../core/cellFormat';
 import { csvToDefinitions, formatNumber, formatStyle, FUNCTION_REFERENCE, isIndependentLiteral, parseCsv, resizeLiteral, sanitizeName, sheetColumns, toCsv } from '../core/sheet';
 import { FUNCTION_HELP, mathFunctionHelp } from '../core/spreadsheetFunctions';
@@ -1910,13 +1911,23 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     } catch (error) { fail(error); }
   };
 
-  const insertGraph = () => {
+  /** Charts the selected sheet columns (or the selected variable); with neither, an empty chart to set up. */
+  const insertChart = (kind: ChartKind = 'auto') => {
     try {
-      store.createPlot(store.workspace.value.nodes.find((node) => node.id === selectedVar.value)?.outputs[0]?.name);
-      openGraph();
+      let columns = isVisible('sheet') ? sheetActions.current?.selectedColumns() ?? [] : [];
+      if (!columns.length) columns = sheetColumns(store.workspace.value).filter((column) => column.nodeId === selectedVar.value);
+      if (columns.length) {
+        const chart = chartFromColumns(store.workspace.value, columns, kind);
+        store.createPlot(chart.ySymbol, chart);
+        if (!isVisible('sheet') && !isVisible('nodes')) showPane('sheet');
+      } else {
+        store.createPlot();
+        openGraph();
+      }
       operationError.value = '';
     } catch (error) { fail(error); }
   };
+  const chartMenu = () => <FunctionMenu label="Chart" icon="chart" title="Chart the selected columns: the leftmost is the x axis" functions={CHART_CHOICES.map(([label]) => label)} onPick={(name) => insertChart(CHART_CHOICES.find(([label]) => label === name)![1])} />;
 
   const fitView = () => {
     const stage = stageRef.current;
@@ -2095,7 +2106,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
             </RibbonGroup>
             <RibbonGroup label="Analyze">
               <FunctionMenu functions={['sum', 'mean', 'median', 'std', 'min', 'max', 'cumsum', 'sqrt', 'abs']} onPick={applyFunction} />
-              <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
+              {chartMenu()}
             </RibbonGroup>
           </>}
           {ribbonTab.value === 'Insert' && <>
@@ -2108,7 +2119,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
               <FunctionMenu functions={oneArgumentFunctions()} onPick={applyFunction} />
             </RibbonGroup>
             <RibbonGroup label="Charts">
-              <RibbonButton icon="chart" label="Graph" onClick={insertGraph} />
+              {chartMenu()}
             </RibbonGroup>
           </>}
           {ribbonTab.value === 'Sheet' && <>
@@ -2386,7 +2397,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
           )}
         </section>
         <div class={`sheet-pane ${paneProps('sheet').hiddenClass}`} style={paneProps('sheet').style}>
-          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onGraphSettings={openGraph} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
+          <SheetView store={store} selectedVar={selectedVar} actions={sheetActions} onGraphSettings={openGraph} onChart={insertChart} onCsv={(file) => void importCsv(file)} onError={(message) => { operationError.value = message; }} />
         </div>
         {graphOpen.value && <div class={`graph-pane ${paneProps('graph').hiddenClass}`} style={paneProps('graph').style}><GraphPanel store={store} onClose={closeGraph} /></div>}
 

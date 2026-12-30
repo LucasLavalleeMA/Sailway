@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { PlotGraph, PlotSeries } from '../core/model';
 import { DEFAULT_PLOT_SETTINGS, isMatrixPlot, makePlotFigure, PLOT_NUMBERS, PLOT_OPTIONS, type PlotSettings } from '../core/plots';
 import type { WorkspaceStore } from '../core/store';
+import { ChartEditor } from './ChartEditor';
 import './GraphPanel.css';
 
 type Props = { store: WorkspaceStore; onClose: () => void };
@@ -26,8 +27,38 @@ const fieldLabels: Partial<Record<keyof PlotSettings, string>> = {
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function PlotFigure({ store, plot }: { store: WorkspaceStore; plot: PlotGraph }) {
+type Plotted = HTMLElement & { on(name: string, handler: (event: never) => void): void; removeAllListeners?(name: string): void };
+
+/** Writes what was typed into a chart's title, axis titles or legend back to its Graph line. */
+function bindEdits(element: Plotted, store: WorkspaceStore, id: string, onPick: (series: number) => void) {
+  const current = () => store.workspace.peek().plots?.find((item) => item.id === id);
+  const change = (patch: (plot: PlotGraph) => Parameters<WorkspaceStore['updatePlot']>[1]) => {
+    // Plotly is still handling the edit; redraw from the new text once it has finished.
+    queueMicrotask(() => { const plot = current(); if (plot) try { store.updatePlot(id, patch(plot)); } catch { /* the text has an error; the chart keeps its old title */ } });
+  };
+  for (const name of ['plotly_relayout', 'plotly_restyle', 'plotly_click']) element.removeAllListeners?.(name);
+  element.on('plotly_relayout', (event: Record<string, unknown>) => {
+    const title = event['title.text'] as string | undefined, x = event['xaxis.title.text'] as string | undefined, y = event['yaxis.title.text'] as string | undefined;
+    if (title !== undefined) change((plot) => title.trim() ? { title: title.trim() } : { settings: { ...plot.settings, showTitle: false } });
+    if (x !== undefined) change((plot) => ({ settings: { ...plot.settings, xLabel: x.trim() } }));
+    if (y !== undefined) change((plot) => ({ settings: { ...plot.settings, yLabel: y.trim() } }));
+  });
+  element.on('plotly_restyle', (event: [Record<string, unknown>, number[]]) => {
+    // Plotly reports the new name as a string, or as one per trace.
+    const given = event[0].name as string | string[] | undefined, name = Array.isArray(given) ? given[0] : given, index = event[1][0];
+    if (name === undefined) return;
+    change((plot) => index === 0 ? { settings: { ...plot.settings, yName: name.trim() } } : { series: plot.series.map((series, i) => (i === index - 1 ? { ...series, label: name.trim() } : series)) });
+  });
+  element.on('plotly_click', (event: { points: Array<{ curveNumber: number; data: { meta?: number } }> }) => {
+    const point = event.points[0];
+    if (point) onPick(point.data.meta ?? point.curveNumber);
+  });
+}
+
+export function PlotFigure({ store, plot, editable = false, onPick }: { store: WorkspaceStore; plot: PlotGraph; editable?: boolean; onPick?: (series: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const pick = useRef(onPick);
+  pick.current = onPick;
   const plotlyRef = useRef<typeof import('plotly.js-dist-min').default>();
   const [error, setError] = useState('');
   const workspace = store.workspace.value;
@@ -48,9 +79,13 @@ export function PlotFigure({ store, plot }: { store: WorkspaceStore; plot: PlotG
         if (!active) return;
         plotting = Plotly;
         plotlyRef.current = Plotly;
-        return Plotly.react(element, figure.data, figure.layout, { responsive: true, displaylogo: false, modeBarButtonsToRemove: ['sendDataToCloud', 'sendChartToCloud'] });
+        const edits = editable ? { titleText: plot.settings.showTitle, axisTitleText: true, legendText: true } : {};
+        // The toolbar runs down the side so that it does not cover the title when that is clicked.
+        return Plotly.react(element, figure.data, { ...figure.layout, modebar: { orientation: 'v', bgcolor: 'transparent' } }, { responsive: true, displaylogo: false, edits, modeBarButtonsToRemove: ['sendDataToCloud', 'sendChartToCloud'] } as never);
       }).then(() => {
-        if (!active || !plotting || typeof ResizeObserver === 'undefined') return;
+        if (!active || !plotting) return;
+        if (editable) bindEdits(element as unknown as Plotted, store, plot.id, (series) => pick.current?.(series));
+        if (typeof ResizeObserver === 'undefined') return;
         observer = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) plotting?.Plots.resize(element); });
         observer.observe(element);
       }).catch((err: unknown) => { if (active) setError(message(err)); });
@@ -67,6 +102,7 @@ export function PlotFigure({ store, plot }: { store: WorkspaceStore; plot: PlotG
 export function GraphView({ store, plotId, scale = 1, onSelect, onSettings }: { store: WorkspaceStore; plotId: string; scale?: number; onSelect?: (id: string) => void; onSettings?: (id: string) => void }) {
   const plot = store.workspace.value.plots?.find((item) => item.id === plotId);
   const [error, setError] = useState('');
+  const [editor, setEditor] = useState<{ focus: number | null } | null>(null);
   if (!plot) return null;
   const drag = (event: PointerEvent, resize: boolean) => {
     if (event.button !== 0 || !Number.isFinite(scale) || scale <= 0) return;
@@ -108,12 +144,14 @@ export function GraphView({ store, plotId, scale = 1, onSelect, onSettings }: { 
     store.selectPlot(plot.id);
     onSelect?.(plot.id);
   };
-  return <section class="sail-graph-view" style={{ left: plot.position.x, top: plot.position.y, width: plot.size.width, height: plot.size.height }} onPointerDown={(event) => event.stopPropagation()}>
+  return <section class="sail-graph-view" style={{ left: plot.position.x, top: plot.position.y, width: plot.size.width, height: plot.size.height }} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => { if (editor) event.stopPropagation(); }}>
     <header onPointerDown={(event) => drag(event, false)}><button type="button" onClick={() => { store.selectPlot(plot.id); onSelect?.(plot.id); }}>{plot.title}</button><span>Drag to move</span>
+      <button type="button" class="sail-graph-action" title="Edit series and type" aria-label="Edit chart" aria-pressed={!!editor} onPointerDown={(event) => event.stopPropagation()} onClick={() => setEditor(editor ? null : { focus: null })}>✎</button>
       <button type="button" class="sail-graph-action" title="Graph settings" aria-label="Graph settings" onPointerDown={(event) => event.stopPropagation()} onClick={() => { store.selectPlot(plot.id); onSettings?.(plot.id); }}>⚙</button>
       <button type="button" class="sail-graph-action" title="Delete graph" aria-label="Delete graph" onPointerDown={(event) => event.stopPropagation()} onClick={() => { try { store.removePlot(plot.id); } catch (err) { setError(message(err)); } }}>×</button></header>
     {error && <div class="sail-plot-error" role="alert">{error}</div>}
-    <PlotFigure store={store} plot={plot} />
+    <PlotFigure store={store} plot={plot} editable onPick={(focus) => setEditor({ focus })} />
+    {editor && <ChartEditor store={store} plot={plot} focus={editor.focus} onClose={() => setEditor(null)} onSettings={onSettings && (() => { store.selectPlot(plot.id); onSettings(plot.id); })} />}
     <button class="sail-graph-resize" type="button" aria-label="Resize graph" onPointerDown={(event) => drag(event, true)}>◢</button>
   </section>;
 }

@@ -43,6 +43,18 @@ the lines this writes.
 Units appear as a small badge in the header. Decimal alignment lines up the decimal points of numbers
 in a block. Formats move with a block when it is moved or swapped.
 
+## Charts
+
+Select the columns to plot (click a column letter, then Shift+click to extend or Ctrl+click to add
+one) and choose **Chart**, above the sheet or on the Home and Insert tabs. The leftmost selected
+column is the x axis and every other column is a series; a single column is drawn against its row
+numbers. The chart is written to the text as a `Graph(...)` line and sits beside the data.
+
+- Click the title, an axis title or a legend name to type a new one.
+- Click a data point, or the pencil in the chart header, to change the type, x values, series, names
+  and colors. The gear opens every setting.
+- Drag the header to move a chart and its corner to resize it.
+
 ## CSV
 
 Use Import on Home or the File tab, or drop a `.csv` file onto the sheet. Each column becomes a

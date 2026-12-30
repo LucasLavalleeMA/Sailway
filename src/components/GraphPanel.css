@@ -22,3 +22,19 @@
 .sail-graph-view > header { cursor: move; flex: none; background: #eee; touch-action: none; }
 .sail-graph-view > header button { font-weight: bold; }
 .sail-graph-resize { position: absolute; right: 0; bottom: 0; cursor: nwse-resize; touch-action: none; }
+
+/* Quick chart editor, over the chart it edits. */
+.chart-editor { position: absolute; z-index: 9; top: 30px; right: 4px; bottom: 4px; display: flex; flex-direction: column; gap: 6px; width: 230px; max-width: calc(100% - 8px); overflow-y: auto; padding: 8px; border: 1px solid #d0d0d0; border-radius: 6px; background: #fff; color: #202020; box-shadow: 0 8px 24px #0003; font-size: 12px; text-align: left; }
+.chart-editor header { display: flex; align-items: center; justify-content: space-between; }
+.chart-editor label { display: grid; gap: 3px; min-width: 0; }
+.chart-editor fieldset { display: grid; gap: 6px; flex: none; min-width: 0; margin: 0; border: 1px solid #d8d8d8; border-radius: 4px; }
+.chart-editor fieldset.chart-editor-focus { border-color: #0073d4; box-shadow: 0 0 0 1px #0073d4; }
+.chart-editor select, .chart-editor input:not([type=color]):not([type=checkbox]) { box-sizing: border-box; width: 100%; min-width: 0; height: 26px; padding: 2px 5px; border: 1px solid #d8d8d8; border-radius: 3px; background: #fff; color: #202020; }
+.chart-editor button { flex: none; padding: 3px 8px; border: 1px solid #d8d8d8; border-radius: 3px; background: #f5f4f3; color: #202020; cursor: pointer; }
+.chart-editor-row { display: flex; align-items: center; gap: 4px; }
+.chart-editor input[type=color] { flex: none; width: 30px; height: 26px; padding: 2px; }
+:is(.theme-dark, .theme-honey) .chart-editor, :is(.theme-dark, .theme-honey) .chart-editor select, :is(.theme-dark, .theme-honey) .chart-editor input:not([type=color]):not([type=checkbox]) { border-color: var(--t-line); background: var(--t-bg); color: var(--t-text); }
+:is(.theme-dark, .theme-honey) .chart-editor fieldset { border-color: var(--t-line); }
+:is(.theme-dark, .theme-honey) .chart-editor button { border-color: var(--t-line); background: var(--t-cell); color: var(--t-text); }
+.sail-plot-render .gtitle-subtitle { display: none; }
+.sail-graph-view > header > button:first-child { min-width: 0; overflow: hidden; border: 0; background: transparent; text-overflow: ellipsis; white-space: nowrap; }

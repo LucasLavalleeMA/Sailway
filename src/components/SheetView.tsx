@@ -7,6 +7,8 @@ import type { CellFormat, GridRange } from '../core/model';
 import { cellFormatStyle, cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
 import type { WorkspaceStore } from '../core';
 import { appendCalculatorExpression } from '../core/calculator';
+import type { ChartKind } from '../core/charts';
+import { FunctionMenu } from './Ribbon';
 import {
   cellText, clearBlock, columnIndexFromLetters, columnLetter, entryFormula, entrySource, formatNumber, formatStyle, hasHeaderRow,
   GAP, isFormulaEntry, isValueText, parseClipboard, sanitizeName, sheetColumns, symbolFromLabel, writeBlock, type SheetColumn,
@@ -18,6 +20,10 @@ export interface Selection { col: number; row: number; col2: number; row2: numbe
 
 /** Shared so the ribbon can follow the selection. */
 export const sheetSelection = signal<Selection>({ col: 0, row: 0, col2: 0, row2: 0 });
+/** Whole columns added to the selection with Ctrl+click on their letters. */
+const pickedColumns = signal<number[]>([]);
+
+export const CHART_CHOICES: Array<[string, ChartKind]> = [['Automatic', 'auto'], ['Scatter', 'scatter'], ['Line', 'line'], ['Bar', 'bar'], ['Histogram', 'histogram'], ['Box plot', 'box'], ['Heatmap', 'heatmap']];
 
 export interface SheetActions {
   /** Selected cell rectangle(s), absolute sheet coordinates. */
@@ -33,6 +39,8 @@ export interface SheetActions {
   clear(): void;
   selectedNodeId(): string | null;
   selectedNodeIds(): string[];
+  /** The variables under the selection, one entry per variable, left to right. */
+  selectedColumns(): SheetColumn[];
 }
 
 interface Editing { col: number; row: number; text: string; typed: boolean }
@@ -54,8 +62,9 @@ const QUOTED = /^"[\s\S]*"$/;
  * sits in the block's first row and the data below it. Spots are stored as `x.Column` / `x.Row`
  * lines in the text, so the text stays the single source of truth.
  */
-export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraphSettings }: {
+export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraphSettings, onChart }: {
   store: WorkspaceStore;
+  onChart?: (kind: ChartKind) => void;
   onGraphSettings?: (id: string) => void;
   onCsv?: (file: File) => void;
   selectedVar: Signal<string | null>;
@@ -173,7 +182,8 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
   const activeColumn: SheetColumn | undefined = activeInfo?.column;
 
   const fail = (error: unknown) => onError(error instanceof Error ? error.message : String(error));
-  const setSel = (next: Selection) => {
+  const setSel = (next: Selection, keepPicked = false) => {
+    if (!keepPicked && pickedColumns.peek().length) pickedColumns.value = [];
     sel.value = next;
     const column = at(next.col, next.row)?.column;
     if (column && selectedVar.peek() !== column.nodeId) selectedVar.value = column.nodeId;
@@ -357,6 +367,33 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     return [...ids];
   };
 
+  const selectedColumnList = (): SheetColumn[] => {
+    const hit = new Set(columns.filter((column) => (column.gridCol >= left && column.gridCol <= right
+      && column.gridRow <= bottom && column.gridRow + Math.max(1, column.rowCount) >= top) || pickedColumns.value.includes(column.gridCol)).map((column) => column.nodeId));
+    return columns.filter((column) => column.sub === 0 && hit.has(column.nodeId)).sort((a, b) => a.gridCol - b.gridCol || a.gridRow - b.gridRow);
+  };
+
+  /** A column letter selects the column; Shift extends to it and Ctrl adds it. */
+  const pickColumn = (event: PointerEvent, col: number) => {
+    const whole = (from: number, to: number) => ({ col: from, row: 0, col2: to, row2: rowCount - 1 });
+    if (event.ctrlKey || event.metaKey) {
+      pickedColumns.value = pickedColumns.peek().includes(col) ? pickedColumns.peek().filter((item) => item !== col) : [...pickedColumns.peek(), col];
+    } else if (event.shiftKey) setSel(whole(current.col, col));
+    else setSel(whole(col, col));
+    wrapRef.current?.focus();
+  };
+
+  // A chart that was just added is scrolled into view.
+  const shownPlot = useRef(store.selectedPlotId.peek());
+  useEffect(() => {
+    const id = store.selectedPlotId.value;
+    if (!id || shownPlot.current === id) return;
+    const element = wrapRef.current?.querySelector(`[data-plot="${id}"]`);
+    if (!element) return;
+    shownPlot.current = id;
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [store.selectedPlotId.value, geometry.value, plots.length]);
+
   const clearSelection = () => {
     try {
       const names = new Set<string>();
@@ -516,6 +553,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     clear: clearSelection,
     selectedNodeId: () => at(sel.peek().col, sel.peek().row)?.column.nodeId ?? null,
     selectedNodeIds: selectedNodeIdList,
+    selectedColumns: selectedColumnList,
   };
 
   // ---- dragging a variable block to a new spot ----
@@ -606,8 +644,11 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     return () => { document.removeEventListener('pointermove', onMove); document.removeEventListener('pointerup', onUp); };
   });
 
+  /** Typing and pasting inside a chart (its titles and editor) is not typing into cells. */
+  const inChart = (event: Event) => !!(event.target as HTMLElement | null)?.closest?.('.sheet-graph-layer');
+
   const onKeyDown = (event: KeyboardEvent) => {
-    if (editing.value) return;
+    if (editing.value || inChart(event)) return;
     if ((event.target as HTMLElement).closest('.sheet-formula-bar')) return;
     const mod = event.ctrlKey || event.metaKey;
     const extend = event.shiftKey;
@@ -847,7 +888,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         style = { ...style, ...cellFormatStyle(fmt) };
         if (fmt.borders) classes.push('cell-bordered');
       }
-      if (inSelection(c, r)) classes.push('cell-selected');
+      if (inSelection(c, r) || pickedColumns.value.includes(c)) classes.push('cell-selected');
       if (isActive) classes.push('cell-active');
       if (resize.value) {
         const rz = resize.value, block = blockOf(rz.nodeId);
@@ -870,6 +911,9 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
 
   return (
     <div class="sheet-view">
+      <div class="sheet-tools" role="toolbar" aria-label="Column tools">
+        {onChart && <FunctionMenu small label="Chart" icon="chart" title="Chart the selected columns: the leftmost is the x axis" functions={CHART_CHOICES.map(([label]) => label)} onPick={(name) => onChart(CHART_CHOICES.find(([label]) => label === name)![1])} />}
+      </div>
       <div class="sheet-formula-bar">
         <input
           class="name-box"
@@ -926,9 +970,9 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
         onKeyDown={onKeyDown}
         onDragOver={(event) => { if (onCsv && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
         onDrop={(event) => { const file = event.dataTransfer?.files?.[0]; if (onCsv && file && /\.csv$/i.test(file.name)) { event.preventDefault(); onCsv(file); } }}
-        onCopy={(event) => { if (editing.peek()) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); }}
-        onCut={(event) => { if (editing.peek()) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); clearSelection(); }}
-        onPaste={(event) => { if (editing.peek()) return; event.preventDefault(); pasteText(event.clipboardData?.getData('text/plain') ?? ''); }}
+        onCopy={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); }}
+        onCut={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); event.clipboardData?.setData('text/plain', selectionTsv()); clearSelection(); }}
+        onPaste={(event) => { if (editing.peek() || inChart(event)) return; event.preventDefault(); pasteText(event.clipboardData?.getData('text/plain') ?? ''); }}
       >
         <table class="sheet sheet-free" style={{ minWidth: `${ROW_HEAD + totalCols * 64}px` }}>
           <colgroup><col style={{ width: `${ROW_HEAD}px` }} />{Array.from({ length: totalCols }, (_, c) => <col key={c} style={columnWidths[String(c)] ? { width: `${columnWidths[String(c)]}px` } : undefined} />)}</colgroup>
@@ -936,7 +980,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
             <tr class="sheet-letters">
               <th class="sheet-corner" onPointerDown={() => setSel({ col: 0, row: 0, col2: Math.max(0, usedCols - 1), row2: Math.max(0, usedRows - 1) })} />
               {Array.from({ length: totalCols }, (_, c) => (
-                <th key={c} class={`sheet-letter ${c >= left && c <= right ? 'head-active' : ''}`} onPointerDown={() => { setSel({ col: c, row: 0, col2: c, row2: rowCount - 1 }); wrapRef.current?.focus(); }}>{columnLetter(c)}<i class="col-resize" title="Drag to change the column width" onPointerDown={(event) => startColumnResize(event, c)} onDblClick={(event) => { event.stopPropagation(); decorate((_, widths) => { delete widths[String(c)]; }); }} /></th>
+                <th key={c} class={`sheet-letter ${(c >= left && c <= right) || pickedColumns.value.includes(c) ? 'head-active' : ''}`} title="Click to select; Shift or Ctrl click to select several" onPointerDown={(event) => pickColumn(event, c)}>{columnLetter(c)}<i class="col-resize" title="Drag to change the column width" onPointerDown={(event) => startColumnResize(event, c)} onDblClick={(event) => { event.stopPropagation(); decorate((_, widths) => { delete widths[String(c)]; }); }} /></th>
               ))}
             </tr>
           </thead>

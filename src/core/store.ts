@@ -296,7 +296,7 @@ export class WorkspaceStore {
   }
 
   /** Create, update and remove plots as Graph statements in the calculator script. */
-  createPlot(ySymbol?: string): string {
+  createPlot(ySymbol?: string, init: Partial<Pick<PlotGraph, 'title' | 'xSymbol' | 'series' | 'sheet'>> & { settings?: Partial<PlotGraph['settings']> } = {}): string {
     this.flushPaused();
     if (!this.calculatorMode || this.parseError.value) throw new Error('Open valid calculator text before creating a graph');
     const workspace = this.workspace.value;
@@ -309,8 +309,9 @@ export class WorkspaceStore {
     while (used.has(alias)) alias = `Graph${i++}`;
     const x = Math.max(24, ...workspace.nodes.map((node) => node.position.x + node.size.width + 100),
       ...(workspace.plots ?? []).map((plot) => plot.position.x + plot.size.width + 100));
-    const plot: PlotGraph = { id: `plot-${alias}`, alias, line: 0, title: alias, xSymbol: '', ySymbol: y,
-      series: [], position: { x, y: 24 }, size: { width: 600, height: 400 }, settings: { ...DEFAULT_PLOT_SETTINGS } };
+    const plot: PlotGraph = { id: `plot-${alias}`, alias, line: 0, title: init.title ?? alias, xSymbol: init.xSymbol ?? '', ySymbol: y,
+      series: init.series ?? [], position: { x, y: 24 }, size: { width: 600, height: 400 }, ...(init.sheet ? { sheet: init.sheet } : {}),
+      settings: { ...DEFAULT_PLOT_SETTINGS, ...init.settings } };
     const text = writePlotCommand(this.text.value, plot);
     this.applyPlotText(text);
     this.selectedPlotId.value = plot.id;

@@ -105,18 +105,20 @@ export function RibbonTabs({ tab, onTab, collapsed, onToggle }: {
   );
 }
 
-/** Dropdown list of functions used by Insert > Function. Fixed-position so the ribbon's scroll area never clips it. */
-export function FunctionMenu({ functions, onPick, disabled }: { functions: string[]; onPick: (name: string) => void; disabled?: boolean }) {
+/** Dropdown list, used by Insert > Function and Chart. Fixed-position so the ribbon's scroll area never clips it. */
+export function FunctionMenu({ functions, onPick, disabled, label = 'Function', icon = 'sigma', title = 'Apply a function to the selected variable', small }: {
+  functions: string[]; onPick: (name: string) => void; disabled?: boolean; label?: string; icon?: string; title?: string; small?: boolean;
+}) {
   const open = useSignal<{ left: number; top: number } | null>(null);
   const ref = useRef<HTMLButtonElement | null>(null);
   return (
     <div class="rb-menu">
-      <button ref={ref} class="rb rb-large" disabled={disabled} title="Apply a function to the selected variable" onMouseDown={(event) => event.preventDefault()} onClick={() => {
+      <button ref={ref} class={`rb ${small ? 'rb-small' : 'rb-large'}`} disabled={disabled} title={title} onMouseDown={(event) => event.preventDefault()} onClick={() => {
         if (open.value) { open.value = null; return; }
         const rect = ref.current?.getBoundingClientRect();
         if (rect) open.value = { left: rect.left, top: rect.bottom + 2 };
       }}>
-        <Icon name="sigma" size={24} /><span>Function ▾</span>
+        <Icon name={icon} size={small ? 16 : 24} /><span>{label} ▾</span>
       </button>
       {open.value && <>
         <div class="rb-menu-shield" onClick={() => { open.value = null; }} />

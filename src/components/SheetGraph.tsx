@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import type { PlotGraph } from '../core/model';
 import type { WorkspaceStore } from '../core/store';
 import { PlotFigure } from './GraphPanel';
+import { ChartEditor } from './ChartEditor';
 
 /** Measured edges of the sheet grid, in scroll-content pixels. */
 export interface SheetGeometry {
@@ -45,6 +46,7 @@ export function SheetGraph({ store, plot, rect, geometry, onSelect, onSettings, 
   onFail?: (message: string) => void;
 }) {
   const [preview, setPreview] = useState<SheetRect | null>(null);
+  const [editor, setEditor] = useState<{ focus: number | null } | null>(null);
   const shown = preview ?? rect;
   const pixels = rectPixels(geometry, shown);
   const fail = (error: unknown) => onFail?.(error instanceof Error ? error.message : String(error));
@@ -86,13 +88,15 @@ export function SheetGraph({ store, plot, rect, geometry, onSelect, onSettings, 
     window.addEventListener('pointercancel', cancel);
   };
   return (
-    <section class={`sail-graph-view sheet-graph ${preview ? 'sheet-graph-moving' : ''}`} style={{ left: pixels.left, top: pixels.top, width: pixels.width, height: pixels.height }} onPointerDown={(event) => event.stopPropagation()}>
+    <section data-plot={plot.id} class={`sail-graph-view sheet-graph ${preview ? 'sheet-graph-moving' : ''}`} style={{ left: pixels.left, top: pixels.top, width: pixels.width, height: pixels.height }} onPointerDown={(event) => event.stopPropagation()}>
       <header onPointerDown={(event) => drag(event, false)}>
         <button type="button" onClick={() => { store.selectPlot(plot.id); onSelect?.(plot.id); }}>{plot.title}</button><span>Drag to move</span>
+        <button type="button" class="sail-graph-action" title="Edit series and type" aria-label="Edit chart" aria-pressed={!!editor} onPointerDown={(event) => event.stopPropagation()} onClick={() => setEditor(editor ? null : { focus: null })}>✎</button>
         <button type="button" class="sail-graph-action" title="Graph settings" aria-label="Graph settings" onPointerDown={(event) => event.stopPropagation()} onClick={() => { store.selectPlot(plot.id); onSettings?.(plot.id); }}>⚙</button>
         <button type="button" class="sail-graph-action" title="Delete graph" aria-label="Delete graph" onPointerDown={(event) => event.stopPropagation()} onClick={() => { try { store.removePlot(plot.id); } catch (error) { fail(error); } }}>×</button>
       </header>
-      <PlotFigure store={store} plot={plot} />
+      <PlotFigure store={store} plot={plot} editable onPick={(focus) => setEditor({ focus })} />
+      {editor && <ChartEditor store={store} plot={plot} focus={editor.focus} onClose={() => setEditor(null)} onSettings={onSettings && (() => { store.selectPlot(plot.id); onSettings(plot.id); })} />}
       <button class="sail-graph-resize" type="button" aria-label="Resize graph to whole cells" onPointerDown={(event) => drag(event, true)}>◢</button>
     </section>
   );

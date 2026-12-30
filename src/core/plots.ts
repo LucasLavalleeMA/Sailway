@@ -2,13 +2,14 @@ import { isUnit } from 'mathjs';
 import type { PlotGraph, Workspace } from './model';
 import { valueRows } from './grid';
 import { isBlank } from './blanks';
+import { variableLabel } from './charts';
 
 // Plotly settings follow TinClay, with Sailway's blue as the primary color.
 export const DEFAULT_PLOT_SETTINGS = {
   type: 'line', xLabel: '', yLabel: '', zLabel: '', showTitle: false, showLegend: false, showGrid: true,
   gridColor: '', tickFontSize: 11, xTickAngle: 0, yTickAngle: 0,
   xScale: 'linear', yScale: 'linear', zScale: 'linear', xReverse: false, yReverse: false, zReverse: false,
-  lineColor: '#0073d4', lineWidth: 2, lineDash: 'solid', lineShape: 'linear',
+  yName: '', lineColor: '#0073d4', lineWidth: 2, lineDash: 'solid', lineShape: 'linear',
   markerSymbol: 'circle', markerSize: 7, markerLineColor: '#0073d4', markerLineWidth: 0, showMarkers: true, opacity: 1,
   histogramBins: 0, histogramNorm: '', barOrientation: 'v', barMode: 'group', barGap: .2,
   colorScale: 'Viridis', showColorScale: true, fontSize: 11, background: '', transparentBackground: false,
@@ -77,7 +78,8 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     const unit = first.formatUnits();
     return rows.map((row) => row.map((value) => isUnit(value) ? isBlank(value) ? Number.NaN : value.toNumber(unit) : value));
   };
-  const entries = [{ ySymbol: plot.ySymbol, label: plot.ySymbol, color: s.lineColor }, ...(matrix ? [] : plot.series)];
+  const entries = [{ ySymbol: plot.ySymbol, label: s.yName, color: s.lineColor }, ...(matrix ? [] : plot.series)];
+  const named = (symbol: string) => (symbol ? variableLabel(workspace, symbol) : '');
   const ys = entries.map((entry) => get(entry.ySymbol));
   const flat = ys.map((rows) => rows.flat());
   const categoricalBars = s.type === 'bar' && flat.some((items) => items.some((v) => typeof v === 'string'));
@@ -93,7 +95,7 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
   };
   if (matrix && (s.colorMin !== undefined || s.colorMax !== undefined) && (s.colorMin === undefined || s.colorMax === undefined || s.colorMin >= s.colorMax)) throw new Error('Color limits require a minimum below the maximum.');
   const data = entries.map((entry, i): Record<string, unknown> => {
-    const values = flat[i], name = entry.label || entry.ySymbol;
+    const values = flat[i], name = entry.label || named(entry.ySymbol);
     if (matrix) {
       if (!values.every(isNumber)) throw new Error(`Variable ${entry.ySymbol} must contain numeric data for a matrix chart.`);
       if (s.type === 'surface') checkScale(values, s.zScale, 'Z');
@@ -133,8 +135,10 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
     return reverse ? bounds.reverse() : bounds;
   };
   const horizontal = s.type === 'bar' && s.barOrientation === 'h';
-  const xLabel = s.xLabel || (categoricalBars ? horizontal ? 'Count' : plot.ySymbol : matrix ? 'Column' : s.type === 'histogram' || horizontal ? plot.ySymbol : plot.xSymbol || 'Index');
-  const yLabel = s.yLabel || (categoricalBars ? horizontal ? plot.ySymbol : 'Count' : matrix ? 'Row' : s.type === 'histogram' ? s.histogramNorm || 'Count' : horizontal ? plot.xSymbol || 'Index' : plot.ySymbol);
+  // With several series the legend names them, so the value axis is left for the user to title.
+  const valueName = plot.series.length && s.showLegend ? '' : named(plot.ySymbol);
+  const xLabel = s.xLabel || (categoricalBars ? horizontal ? 'Count' : named(plot.ySymbol) : matrix ? 'Column' : s.type === 'histogram' || horizontal ? named(plot.ySymbol) : named(plot.xSymbol) || 'Index');
+  const yLabel = s.yLabel || (categoricalBars ? horizontal ? named(plot.ySymbol) : 'Count' : matrix ? 'Row' : s.type === 'histogram' ? s.histogramNorm || 'Count' : horizontal ? named(plot.xSymbol) || 'Index' : valueName);
   const axis = (title: string, scale: string, min: number | undefined, max: number | undefined, reverse: boolean, angle = 0) => {
     const bounds = scale === 'category' ? undefined : range(min, max, scale, reverse);
     return { title: { text: title }, type: scale, showgrid: s.showGrid, automargin: true, tickfont: { size: s.tickFontSize }, tickangle: angle, ...(s.gridColor ? { gridcolor: s.gridColor } : {}), ...(bounds ? { range: bounds } : { autorange: reverse ? 'reversed' : true }) };
@@ -143,6 +147,6 @@ export function makePlotFigure(plot: PlotGraph, workspace: Workspace, dark = fal
   const ya = axis(yLabel, categoricalBars && horizontal ? 'category' : s.yScale, s.yMin, s.yMax, s.yReverse, s.yTickAngle);
   const background = s.transparentBackground ? 'rgba(0,0,0,0)' : s.background || (dark ? '#2b2b2f' : '#ffffff');
   return { data, layout: { autosize: true, margin: { l: 50, r: 12, t: s.showTitle ? 40 : 12, b: 42 }, title: { text: s.showTitle ? plot.title : '' }, paper_bgcolor: background, plot_bgcolor: background, font: { family: 'Segoe UI, sans-serif', size: s.fontSize, color: dark ? '#e5dada' : '#705b5c' }, xaxis: xa, yaxis: ya,
-    ...(s.type === 'surface' ? { scene: { xaxis: xa, yaxis: ya, zaxis: axis(s.zLabel || plot.ySymbol, s.zScale, s.zMin, s.zMax, s.zReverse) } } : {}),
+    ...(s.type === 'surface' ? { scene: { xaxis: xa, yaxis: ya, zaxis: axis(s.zLabel || named(plot.ySymbol), s.zScale, s.zMin, s.zMax, s.zReverse) } } : {}),
     showlegend: s.showLegend, barmode: s.barMode, bargap: s.barGap, uirevision: `${plot.id}:${s.type}:${s.xScale}:${s.yScale}:${s.zScale}:${s.xMin}:${s.xMax}:${s.yMin}:${s.yMax}:${s.zMin}:${s.zMax}:${s.xReverse}:${s.yReverse}:${s.zReverse}` } };
 }
