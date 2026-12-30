@@ -9,6 +9,7 @@
 - Scratchpad (desktop): a compact window with tabs, text and output, opened from its own Start menu
   and desktop shortcut or with `sailway.exe --scratchpad`.
 - Sheet and Nodes ribbon tabs for the settings that apply to one view.
+- Scratchpad tabs can be dragged to reorder them, and View > Scratchpad switches to it from the full app.
 - Units: `3 m/s`, `m = 3kg` and arithmetic on quantities, in the sheet, nodes and text.
 - Variable names separate from symbols in the sheet: words typed in an empty cell name the variable,
   and the ribbon has a Name box next to Symbol.

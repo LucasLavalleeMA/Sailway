@@ -1,17 +1,18 @@
 import { useRef } from 'preact/hooks';
 import { useSignal } from '@preact/signals';
-import { expandWindow } from '../desktop';
+import { compactWindow, expandWindow } from '../desktop';
 import { newSlot, saveSession, type Session } from '../session';
 import { App } from './App';
 import { loadDocument, type OpenDocument, type Shell } from './shell';
 
-const EXPANDED_KEY = 'sailway:session-expanded';
+/** '1' while this window shows the scratchpad layout, '0' while it shows the full app. */
+const COMPACT_KEY = 'sailway:session-compact';
 
 /** Holds the open documents and shows the active one, in the full app or the scratchpad layout. */
 export function Root({ session, scratchpad }: { session: Session; scratchpad: boolean }) {
   const tabs = useSignal(session.tabs);
   const active = useSignal(session.slot);
-  const expanded = useSignal(sessionStorage.getItem(EXPANDED_KEY) === '1');
+  const compact = useSignal((sessionStorage.getItem(COMPACT_KEY) ?? (scratchpad ? '1' : '0')) === '1');
   const documents = useRef(new Map<string, OpenDocument>());
   // Switching tabs remounts the view; a document moving to a new slot must not.
   const mounted = useRef({ slot: session.slot, key: 0 });
@@ -27,13 +28,25 @@ export function Root({ session, scratchpad }: { session: Session; scratchpad: bo
     active.value = slot;
     saveSession({ slot, tabs: list });
   };
+  const setCompact = (on: boolean) => {
+    sessionStorage.setItem(COMPACT_KEY, on ? '1' : '0');
+    compact.value = on;
+    void (on ? compactWindow() : expandWindow());
+  };
   const shell: Shell = {
     scratchpad,
-    compact: scratchpad && !expanded.value,
+    compact: compact.value,
     tabs: tabs.value,
     active: active.value,
     openTab: (slot) => show(slot, tabs.peek().includes(slot) ? tabs.peek() : [...tabs.peek(), slot]),
     selectTab: (slot) => show(slot),
+    moveTab: (slot, index) => {
+      const list = tabs.peek();
+      if (!list.includes(slot)) return;
+      const next = list.filter((item) => item !== slot);
+      next.splice(index, 0, slot);
+      if (next.some((item, i) => item !== list[i])) show(active.peek(), next);
+    },
     closeTab: (slot) => {
       const list = tabs.peek();
       if (!list.includes(slot)) return;
@@ -51,11 +64,8 @@ export function Root({ session, scratchpad }: { session: Session; scratchpad: bo
       if (mounted.current.slot === from) mounted.current = { slot: to, key: mounted.current.key };
       show(active.peek() === from ? to : active.peek(), tabs.peek().map((item) => (item === from ? to : item)));
     },
-    expand: () => {
-      sessionStorage.setItem(EXPANDED_KEY, '1');
-      expanded.value = true;
-      void expandWindow();
-    },
+    expand: () => setCompact(false),
+    collapse: () => setCompact(true),
   };
 
   if (mounted.current.slot !== active.value) mounted.current = { slot: active.value, key: mounted.current.key + 1 };

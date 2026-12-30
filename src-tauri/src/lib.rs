@@ -145,7 +145,7 @@ fn write_export_file(path: String, data: String) -> Result<(), String> {
   std::fs::write(&path, bytes).map_err(|error| error.to_string())
 }
 
-/// True when started from the "Sailway Scratchpad" shortcut.
+/// True when started from the "Sailway (Scratchpad)" shortcut.
 fn scratchpad_requested() -> bool {
   std::env::args_os().skip(1).any(|arg| arg == "--scratchpad")
 }
@@ -153,6 +153,19 @@ fn scratchpad_requested() -> bool {
 #[tauri::command]
 fn launched_as_scratchpad() -> bool {
   scratchpad_requested()
+}
+
+/// Shrinks the window to the scratchpad's size.
+#[tauri::command]
+fn compact_window(window: tauri::WebviewWindow) -> Result<(), String> {
+  window.set_title("Sailway (Scratchpad)").map_err(|error| error.to_string())?;
+  if window.is_maximized().map_err(|error| error.to_string())? {
+    window.unmaximize().map_err(|error| error.to_string())?;
+  }
+  window
+    .set_size(tauri::LogicalSize::new(680.0, 480.0))
+    .map_err(|error| error.to_string())?;
+  window.center().map_err(|error| error.to_string())
 }
 
 /// Grows the compact scratchpad window into the full app.
@@ -230,6 +243,7 @@ pub fn run() {
       write_export_file,
       launched_as_scratchpad,
       expand_window,
+      compact_window,
       write_temporary_workspace,
       show_temporary_folder
     ])
@@ -237,7 +251,7 @@ pub fn run() {
     .setup(|app| {
       if scratchpad_requested() {
         if let Some(window) = app.get_webview_window("main") {
-          window.set_title("Sailway Scratchpad")?;
+          window.set_title("Sailway (Scratchpad)")?;
           window.set_size(tauri::LogicalSize::new(680.0, 480.0))?;
           window.center()?;
         }

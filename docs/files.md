@@ -32,10 +32,11 @@ restart. Preferences are stored per user, not per file.
 
 ## Scratchpad (desktop app)
 
-The installer adds a **Sailway Scratchpad** shortcut (the portable executable accepts
-`--scratchpad`). It opens a small window with only the text and output, with tabs as in Notepad. The
-menu button creates, opens and saves workspaces, the gear holds the angle unit and theme, and the
-arrow in the top left corner grows it into the full app. It always starts Fresh.
+The installer adds a **Sailway (Scratchpad)** shortcut (the portable executable accepts
+`--scratchpad`). It opens a small window with only the text and output, and always starts Fresh. It has
+tabs as in Notepad, which you can drag to reorder. The menu button creates, opens and saves
+workspaces, the gear holds the angle unit and theme, and the arrow in the top left corner grows it
+into the full app. **View > Scratchpad** switches the full app to this window.
 
 ## Recent and pinned files
 

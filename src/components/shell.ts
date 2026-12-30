@@ -27,10 +27,14 @@ export interface Shell {
   active: string;
   openTab(slot: string): void;
   selectTab(slot: string): void;
+  /** Puts a tab at another position in the row. */
+  moveTab(slot: string, index: number): void;
   closeTab(slot: string): void;
   /** The open document moved to another slot. */
   moveSlot(from: string, to: string): void;
   expand(): void;
+  /** Switches this window to the scratchpad layout (desktop). */
+  collapse(): void;
 }
 
 export function loadDocument(slot: string): OpenDocument {

@@ -660,7 +660,9 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
 
   /** Fresh gives each new document its own temporary workspace; Project keeps reusing one. */
   const startupMode = () => (shell.scratchpad ? 'fresh' : prefs.value.startup);
-  const nextSlot = () => (startupMode() === 'project' ? PROJECT_SLOT : newSlot());
+  /** True when the open document is the Project workspace, or becomes it: a scratchpad tab of its own never does. */
+  const inProject = () => startupMode() === 'project' && doc.slot === PROJECT_SLOT;
+  const nextSlot = () => (inProject() ? PROJECT_SLOT : newSlot());
   const currentMeta = (): DocumentMeta => files.value.get(store.documentId.value) ?? { slot: nextSlot(), name: null, hasFile: false, handle: null };
   const setMeta = (meta: DocumentMeta, documentId = store.documentId.value) => { files.value = new Map(files.value).set(documentId, meta); };
   const documentName = () => {
@@ -1459,7 +1461,8 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
    */
   const guard = (run: () => void | Promise<void>) => {
     persist();
-    const kept = startupMode() === 'fresh' && !currentMeta().hasFile;
+    // Anything but the Project workspace and files is kept as a temporary workspace.
+    const kept = !inProject() && !currentMeta().hasFile;
     if (!hasDrafts() && (kept || !isModified())) { void run(); return; }
     pending.value = { run };
   };
@@ -1549,7 +1552,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     if (record.id === currentMeta().slot) { leaveHome(); return; }
     guard(() => {
       const latest = readRecord(record.id) ?? record;
-      const slot = startupMode() === 'project' ? PROJECT_SLOT : latest.id;
+      const slot = inProject() ? PROJECT_SLOT : latest.id;
       leaveHome();
       store.loadFromText(latest.text);
       store.markSaved(latest.saved);
@@ -1670,7 +1673,35 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
   const tabLabel = (slot: string) => {
     if (slot === shell.active) return `${documentName()}${isModified() ? ' •' : ''}`;
     const record = readRecord(slot);
-    return record ? `${recordLabel(record)}${record.hasFile && record.text !== record.saved ? ' •' : ''}` : 'New workspace';
+    if (!record) return 'New workspace';
+    const name = slot === PROJECT_SLOT && !record.name ? 'workspace.sail' : recordLabel(record);
+    return `${name}${record.hasFile && record.text !== record.saved ? ' •' : ''}`;
+  };
+
+  /** Drag a tab along the row to reorder it, as in Notepad. */
+  const startTabDrag = (slot: string, event: PointerEvent) => {
+    if (event.button !== 0) return;
+    const row = (event.currentTarget as HTMLElement).parentElement!;
+    const startX = event.clientX;
+    let dragged = false;
+    const move = (e: PointerEvent) => {
+      if (!dragged && Math.abs(e.clientX - startX) < 6) return;
+      dragged = true;
+      // The position is the number of other tabs whose middle is left of the pointer.
+      const index = [...row.querySelectorAll<HTMLElement>('.scratch-tab')]
+        .filter((tab) => tab.dataset.slot !== slot)
+        .filter((tab) => { const box = tab.getBoundingClientRect(); return box.left + box.width / 2 < e.clientX; }).length;
+      shell.moveTab(slot, index);
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (dragged && slot !== shell.active) { persist(); shell.selectTab(slot); }
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
   };
 
   /** The compact window's only chrome: full app, menu, tabs and settings. */
@@ -1680,7 +1711,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
     );
     return (
       <header class="scratch-bar">
-        <button class="scratch-button" title="Open the full app" aria-label="Open the full app" onClick={() => { persist(); paneSelected.value = ['text', 'sheet']; shell.expand(); }}><Icon name="popout" size={16} /></button>
+        <button class="scratch-button" title="Open the full app" aria-label="Open the full app" onClick={() => { persist(); if (shell.scratchpad) paneSelected.value = ['text', 'sheet']; shell.expand(); }}><Icon name="popout" size={16} /></button>
         <div class="scratch-menu-wrap">
           <button class="scratch-button" title="Menu" aria-label="Menu" aria-expanded={menuOpen.value} onClick={() => { temporary.value = listTemporary(); settingsOpen.value = false; menuOpen.value = !menuOpen.value; }}><Icon name="menu" size={16} /></button>
           {menuOpen.value && <>
@@ -1700,7 +1731,7 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
         </div>
         <div class="scratch-tabs" role="tablist" aria-label="Open workspaces">
           {shell.tabs.map((slot) => (
-            <div key={slot} class={`scratch-tab ${slot === shell.active ? 'scratch-tab-active' : ''}`} role="tab" aria-selected={slot === shell.active}>
+            <div key={slot} data-slot={slot} class={`scratch-tab ${slot === shell.active ? 'scratch-tab-active' : ''}`} role="tab" aria-selected={slot === shell.active} onPointerDown={(event) => { if (!(event.target as HTMLElement).closest('.scratch-tab-close')) startTabDrag(slot, event); }}>
               <button class="scratch-tab-name" title={tabLabel(slot)} onClick={() => { if (slot !== shell.active) { persist(); shell.selectTab(slot); } }}>{tabLabel(slot)}</button>
               <button class="scratch-tab-close" title="Close tab" aria-label={`Close ${tabLabel(slot)}`} onClick={() => closeTab(slot)}>×</button>
             </div>
@@ -2136,6 +2167,9 @@ function App({ doc, shell }: { doc: OpenDocument; shell: Shell }) {
                 <RibbonButton key={id} icon={PANE_ICONS[id]} label={PANE_LABELS[id]} active={isVisible(id)} title={`Show or hide the ${PANE_LABELS[id]} view (Ctrl+click on the bottom bar selects several)`} onClick={() => selectPane(id, true)} />
               ))}
             </RibbonGroup>
+            {(isDesktop || import.meta.env.DEV) && <RibbonGroup label="Window">
+              <RibbonButton icon="popin" label="Scratchpad" title="Switch to the compact scratchpad window" onClick={() => { persist(); shell.collapse(); }} />
+            </RibbonGroup>}
             <RibbonGroup label="Theme">
               <label class="rb-select" title="Worksheet colors"><select value={prefs.value.theme} style={{ width: 120 }} onChange={(event) => setPreferences({ ...prefs.value, theme: event.currentTarget.value as Preferences['theme'] })}>
                 <option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option><option value="honey">Honey</option>

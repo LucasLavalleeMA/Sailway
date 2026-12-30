@@ -71,6 +71,9 @@ export async function launchedAsScratchpad(): Promise<boolean> {
 /** Grows the compact scratchpad window to the full app's size. */
 export const expandWindow = async () => { if (isDesktop) await invoke('expand_window'); };
 
+/** Shrinks the window to the scratchpad's size. */
+export const compactWindow = async () => { if (isDesktop) await invoke('compact_window'); };
+
 /** Keeps a copy of each temporary workspace in the app's data folder. */
 export function mirrorTemporary(name: string, content: string | null): void {
   if (!isDesktop) return;
