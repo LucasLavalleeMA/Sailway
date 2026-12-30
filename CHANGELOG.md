@@ -11,6 +11,8 @@
 - Sheet and Nodes ribbon tabs for the settings that apply to one view.
 - Charts from a selection: select columns and choose Chart. Titles, axis titles and legend names are
   edited by clicking them, and clicking a data point edits the series.
+- Column tools above the sheet: formula column, statistics, sort and filter (with the new
+  `where(values, condition)` function), and totals for the selected cells.
 - Trendlines (linear, polynomial, exponential, power, logarithmic) with equation and R², and error
   bars from a column, a number or a percentage. `polyfit`, `polyval` and `rsquared` accept values
   with units.

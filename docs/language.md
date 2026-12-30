@@ -46,6 +46,7 @@ with `[...]`, and the unknown is `x` (or `p` and `x` for `lsqcurvefit`).
 | `polyder(p)`, `polyint(p)`, `roots(p)` | Derivative, integral and roots (real or complex) of a polynomial |
 | `lsqcurvefit(f, p0, x, y)` | Fit parameters so `f(p, x)` matches `y`, e.g. `"p[1] * exp(p[2] * x)"` |
 | `rsquared(y, fitted)` | Coefficient of determination |
+| `where(values, condition)` | The rows of `values` where the condition is true, such as `where(d, t > 2)` |
 | `interp1(x, y, xq, method)` | Interpolation: `linear` (default), `nearest`, `previous`, `next`; NaN outside the data |
 | `trapz`, `cumtrapz`, `integral(f, a, b)` | Area from samples, running area, and an adaptive definite integral (limits may be `Infinity`) |
 

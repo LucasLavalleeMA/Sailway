@@ -76,6 +76,17 @@ function trim(args: unknown[]): NumericArray {
   return rows ? [(data[0] as NumericArray[]).slice(start - 1, end)] as NumericArray : data.slice(start - 1, end) as NumericArray;
 }
 
+/** The rows of `values` where `condition` is true, for filtering columns. Blank cells never pass. */
+function where(...args: unknown[]): unknown {
+  if (args.length !== 2) throw new Error('where takes data and a condition such as x > 3.');
+  const plain = (value: unknown) => (math.isMatrix(value) ? (value as { toArray(): unknown }).toArray() : value);
+  const values = plain(args[0]), condition = plain(args[1]);
+  if (!Array.isArray(values) || !Array.isArray(condition)) throw new Error('where needs a list of values and a condition with one answer per row.');
+  const passes = condition.flat();
+  if (passes.length !== values.length) throw new Error(`where: there are ${values.length} rows but the condition has ${passes.length}.`);
+  return values.filter((_, i) => passes[i] === true || (typeof passes[i] === 'number' && passes[i] !== 0 && !Number.isNaN(passes[i])));
+}
+
 export const SPREADSHEET_SCOPE: Record<string, (...args: never[]) => unknown> = { ...VECTOR_SCOPE, ...BLANK_SAFE_SCOPE };
 const put = (name: string, fn: (...args: unknown[]) => unknown) => { SPREADSHEET_SCOPE[name] = fn as never; };
 for (const [name, aggregate] of Object.entries(aggregates)) put(name, (...args) => aggregate(numericValues(args)));
@@ -84,6 +95,7 @@ put('ROUND', (...args) => { if (args.length < 1 || args.length > 2) throw new Er
 put('ROUNDUP', (...args) => roundValue(args[0], args[1] ?? 0, 'up'));
 put('ROUNDDOWN', (...args) => roundValue(args[0], args[1] ?? 0, 'down'));
 put('TRIM', (...args) => trim(args));
+put('where', (...args) => where(...args));
 put('PI', (...args) => { if (args.length) throw new Error('PI takes no arguments.'); return Math.PI; });
 const m = { ...(math as unknown as Record<string, (...args: unknown[]) => unknown>), ...(VECTOR_SCOPE as unknown as Record<string, (...args: unknown[]) => unknown>), ...(BLANK_SAFE_SCOPE as unknown as Record<string, (...args: unknown[]) => unknown>) };
 for (const [alias, target] of Object.entries({ ABS: 'abs', SQRT: 'sqrt', POWER: 'dotPow', MOD: 'mod', EXP: 'exp', LN: 'log', LOG10: 'log10', SIN: 'sin', COS: 'cos', TAN: 'tan', ASIN: 'asin', ACOS: 'acos', ATAN: 'atan', MATSUM: 'sum', MATMEAN: 'mean' })) {
@@ -92,6 +104,7 @@ for (const [alias, target] of Object.entries({ ABS: 'abs', SQRT: 'sqrt', POWER: 
 
 export interface FunctionHelp { names: string[]; signature: string; description: string }
 export const FUNCTION_HELP: FunctionHelp[] = [
+  { names: ['where'], signature: 'where(values, condition)', description: 'Keeps the rows where the condition is true, such as where(d, t > 2).' },
   { names: ['SUM'], signature: 'SUM(values...)', description: 'Adds all numeric values.' },
   { names: ['PRODUCT'], signature: 'PRODUCT(values...)', description: 'Multiplies all numeric values.' },
   { names: ['COUNT'], signature: 'COUNT(values...)', description: 'Counts the numeric values.' },

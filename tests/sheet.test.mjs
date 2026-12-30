@@ -596,3 +596,47 @@ test('fits accept quantities and work in the unit of the first value', () => {
   assert.deepEqual(value('p').value.map((v) => Number(v.toFixed(9))), [2, 1]);
   assert.equal(Number(value('r').value.toFixed(9)), 1);
 });
+
+const tools = await bundle('src/core/columnTools.ts', 'columnTools');
+
+test('a column formula works row by row', () => {
+  const columns = new Set(['d', 't']);
+  assert.equal(tools.elementwise('d / t', columns), 'd ./ t');
+  assert.equal(tools.elementwise('0.5 * d^2 / 3', columns), '0.5 * d .^ 2 / 3');
+  assert.equal(tools.elementwise('d * 2 + 5 m', columns), 'd * 2 + 5 m');
+  const s = store('d = [2, 4, 9] m\nt = [1, 2, 3] s\nv = ' + tools.elementwise('d / t', columns) + '\n');
+  assert.deepEqual(sheet.sheetColumns(s.workspace.value).find((c) => c.name === 'v').values.map((v) => v.toNumber('m/s')), [2, 2, 3]);
+});
+
+test('sorting keeps the rows of a table together and puts blanks last', () => {
+  const s = store('t = [3, 1, "", 2]\nd = [30, 10, 0, 20]\nname = ["c", "a", "z", "b"]\nv = d * 2\n');
+  const columns = sheet.sheetColumns(s.workspace.value);
+  const result = tools.sortTable(columns, columns[0], false);
+  assert.deepEqual(result.moved, ['t', 'd', 'name']);
+  assert.deepEqual(result.stayed, []);
+  for (const item of result.formulas) s.setCellFormula(item.nodeId, item.cellId, item.formula);
+  assert.match(s.text.value, /t = \[1,2,3,""\]\nd = \[10,20,30,0\]\nname = \["a","b","c","z"\]/);
+  const down = tools.sortTable(sheet.sheetColumns(s.workspace.value), sheet.sheetColumns(s.workspace.value)[3], true);
+  assert.equal(down.formulas[1].formula, '[30,20,10,0]');
+  const u = store('t = [3, 1, 2] s\nx = [9, 8, 7]\n');
+  const withUnit = tools.sortTable(sheet.sheetColumns(u.workspace.value), sheet.sheetColumns(u.workspace.value)[0], false);
+  assert.deepEqual(withUnit.formulas.map((item) => item.formula), ['[1,2,3] s', '[8,7,9]']);
+});
+
+test('filtering copies the matching rows and statistics are written as named values', () => {
+  const s = store('t = [0, 1, 2, 3] s\nrun = ["a", "b", "a", "b"]\nd = [1, "", 5, 7]\n');
+  let columns = sheet.sheetColumns(s.workspace.value);
+  const byTime = tools.filterDefinitions(columns, columns[0], '≥', '2', new Set(['t', 'run', 'd']));
+  s.replaceFromText(`${s.text.value}${byTime.lines.join('\n')}\n`);
+  columns = sheet.sheetColumns(s.workspace.value);
+  const values = (name) => columns.find((c) => c.name === name).values;
+  assert.deepEqual(values('d_f'), [5, 7]);
+  assert.deepEqual(values('run_f'), ['a', 'b']);
+  const byRun = tools.filterDefinitions(columns, columns.find((c) => c.name === 'run'), '=', 'a', new Set(columns.map((c) => c.name)));
+  s.replaceFromText(`${s.text.value}${byRun.lines.join('\n')}\n`);
+  columns = sheet.sheetColumns(s.workspace.value);
+  assert.deepEqual(values(byRun.names[2]), [1, 5]);
+  const stats = tools.statDefinitions([columns.find((c) => c.name === 'd'), columns.find((c) => c.name === 'run')], ['mean', 'max'], new Set());
+  assert.deepEqual(stats.lines, ['d_mean = mean(d)', 'd_max = max(d)']);
+  assert.deepEqual(tools.selectionStats([1, NaN, 'x', 5]), { count: 2, sum: '6', average: '3', min: '1', max: '5' });
+});

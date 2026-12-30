@@ -43,6 +43,23 @@ the lines this writes.
 Units appear as a small badge in the header. Decimal alignment lines up the decimal points of numbers
 in a block. Formats move with a block when it is moved or swapped.
 
+## Column tools
+
+The bar above the sheet works on columns without any syntax; everything it does is written to the
+text, so it can be read, edited and undone.
+
+- **Formula column**: name a new column and type how to compute it from others, such as `d / t`.
+  Each row is worked out on its own.
+- **Stats**: writes the average, median, standard deviation, minimum, maximum or sum of the selected
+  columns as values such as `d_mean = mean(d)`. **Summary** writes four of them at once.
+- **Sort**: rearranges the rows of the table around the active cell by that column. Columns side by
+  side that start on the same row and are the same length move together, and blank cells go last.
+  Computed columns follow from the sorted data.
+- **Filter**: copies the rows that pass a test into new columns, using `where(values, condition)`.
+  The original columns are not changed or hidden.
+
+Selecting two or more numbers shows their count, average, sum, minimum and maximum under the sheet.
+
 ## Charts
 
 Select the columns to plot (click a column letter, then Shift+click to extend or Ctrl+click to add

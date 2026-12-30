@@ -5,7 +5,9 @@ import { resizeLiteral } from '../core/sheet';
 import { signal, useSignal, type Signal } from '@preact/signals';
 import type { CellFormat, GridRange } from '../core/model';
 import { cellFormatStyle, cellKey, formatSelection, formatTableSelection, moveCellFormats, type TableStyle } from '../core/cellFormat';
-import type { WorkspaceStore } from '../core';
+import { WorkspaceStore } from '../core';
+import { elementwise, filterDefinitions, selectionStats, sortTable, statDefinitions, STATS, type FilterTest } from '../core/columnTools';
+import { FilterForm, FormulaForm, StatsReadout } from './ColumnTools';
 import { appendCalculatorExpression } from '../core/calculator';
 import type { ChartKind } from '../core/charts';
 import { FunctionMenu } from './Ribbon';
@@ -393,6 +395,90 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     shownPlot.current = id;
     element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [store.selectedPlotId.value, geometry.value, plots.length]);
+
+  // ---- column tools ----
+  const panel = useSignal<'formula' | 'filter' | null>(null);
+  const notice = useSignal('');
+  const taken = () => new Set([...usedNames(), ...store.workspace.value.nodes.flatMap((node) => node.outputs.map((cell) => cell.name))]);
+
+  /** Charts sitting where new columns landed step to the right of them. */
+  const clearOfColumns = (names: string[]) => {
+    const all = sheetColumns(store.workspace.value);
+    const added = all.filter((column) => names.includes(column.name));
+    if (!added.length) return;
+    const edge = Math.max(...all.map((column) => column.gridCol)) + 2;
+    for (const plot of store.workspace.value.plots ?? []) {
+      const rect = plot.sheet;
+      if (!rect || !added.some((column) => column.gridCol >= rect.col && column.gridCol < rect.col + rect.cols && column.gridRow + column.rowCount >= rect.row)) continue;
+      store.updatePlot(plot.id, { sheet: { ...rect, col: edge } });
+    }
+  };
+
+  /** Adds lines to the text and selects the first column they made. */
+  const addColumns = (lines: string[], names: string[]) => {
+    store.transaction(() => { createVariables(lines); clearOfColumns(names); });
+    const made = sheetColumns(store.workspace.value).find((column) => column.name === names[0]);
+    if (!made) return;
+    if (made.cell.error) throw new Error(made.cell.error);
+    setSel({ col: made.gridCol, row: made.gridRow, col2: made.gridCol, row2: made.gridRow });
+  };
+
+  const addFormulaColumn = (title: string, formula: string) => {
+    try {
+      const used = taken();
+      const name = !title ? sanitizeName('v', used, 'v') : IDENT.test(title) && !used.has(title) ? title : symbolFromLabel(title, used);
+      const source = elementwise(formula, new Set(columns.map((column) => column.name)));
+      // Try it first, so that a mistake is reported without touching the text.
+      const trial = new WorkspaceStore({ nodes: [], wires: [], groups: [] });
+      if (!trial.replaceFromText(appendCalculatorExpression(store.text.value, `${name} = ${source}`))) throw new Error(trial.parseError.value ?? 'That formula could not be read');
+      const problem = trial.workspace.value.nodes.flatMap((node) => node.outputs).find((cell) => cell.name === name)?.error;
+      if (problem) throw new Error(problem);
+      addColumns([`${name} = ${source}`, ...(title && title !== name ? [`${name}.name = ${JSON.stringify(title)}`] : [])], [name]);
+      panel.value = null;
+      notice.value = '';
+    } catch (error) { fail(error); }
+  };
+
+  const filterRows = (column: SheetColumn, test: FilterTest, value: string) => {
+    try {
+      const { lines, names } = filterDefinitions(columns, column, test, value, taken());
+      addColumns(lines, names);
+      panel.value = null;
+      const rows = sheetColumns(store.workspace.value).find((item) => item.name === names[0])?.rowCount ?? 0;
+      notice.value = `${rows} matching row${rows === 1 ? '' : 's'} copied into new columns`;
+    } catch (error) { fail(error); }
+  };
+
+  const sortRows = (descending: boolean) => {
+    try {
+      const key = activeColumn ?? selectedColumnList()[0];
+      if (!key) throw new Error('Click a cell in the column to sort by');
+      const result = sortTable(columns, key, descending);
+      store.transaction(() => { for (const item of result.formulas) store.setCellFormula(item.nodeId, item.cellId, item.formula); });
+      notice.value = `Sorted ${result.moved.join(', ')} by ${key.label}${result.stayed.length ? `. ${result.stayed.join(', ')} kept its order` : ''}`;
+    } catch (error) { fail(error); }
+  };
+
+  const addStats = (choice: string) => {
+    try {
+      const chosen = choice === 'Summary' ? ['mean', 'std', 'min', 'max'] : STATS.filter(([label]) => label === choice).map(([, fn]) => fn);
+      const { lines, names } = statDefinitions(selectedColumnList(), chosen, taken());
+      store.transaction(() => { createVariables(lines); clearOfColumns(names); });
+      notice.value = `Added ${names.join(', ')}`;
+    } catch (error) { fail(error); }
+  };
+
+  // Totals for the selection, shown above the sheet.
+  const selectedValues: unknown[] = [];
+  if (right > left || bottom > top || pickedColumns.value.length) {
+    for (const column of columns) {
+      const whole = pickedColumns.value.includes(column.gridCol);
+      if (!whole && (column.gridCol < left || column.gridCol > right)) continue;
+      const first = whole ? 0 : Math.max(0, top - column.gridRow - 1), last = whole ? column.rowCount - 1 : Math.min(column.rowCount - 1, bottom - column.gridRow - 1);
+      for (let i = first; i <= last; i++) selectedValues.push(column.values[i]);
+    }
+  }
+  const stats = selectionStats(selectedValues);
 
   const clearSelection = () => {
     try {
@@ -913,7 +999,14 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
     <div class="sheet-view">
       <div class="sheet-tools" role="toolbar" aria-label="Column tools">
         {onChart && <FunctionMenu small label="Chart" icon="chart" title="Chart the selected columns: the leftmost is the x axis" functions={CHART_CHOICES.map(([label]) => label)} onPick={(name) => onChart(CHART_CHOICES.find(([label]) => label === name)![1])} />}
+        <button type="button" class="rb rb-small" title="Add a column computed from other columns" aria-expanded={panel.value === 'formula'} onClick={() => { panel.value = panel.value === 'formula' ? null : 'formula'; }}>Formula column</button>
+        <FunctionMenu small label="Stats" icon="sigma" title="Write statistics of the selected columns into the text" functions={['Summary', ...STATS.map(([label]) => label)]} onPick={addStats} />
+        <button type="button" class="rb rb-small" title="Sort the table by the selected column, smallest first" onClick={() => sortRows(false)}>Sort A→Z</button>
+        <button type="button" class="rb rb-small" title="Sort the table by the selected column, largest first" onClick={() => sortRows(true)}>Sort Z→A</button>
+        <button type="button" class="rb rb-small" title="Copy the rows that pass a test into new columns" aria-expanded={panel.value === 'filter'} onClick={() => { panel.value = panel.value === 'filter' ? null : 'filter'; }}>Filter</button>
       </div>
+      {panel.value === 'formula' && <FormulaForm columns={columns} onAdd={addFormulaColumn} onClose={() => { panel.value = null; }} />}
+      {panel.value === 'filter' && <FilterForm columns={columns} initial={activeColumn?.nodeId} onFilter={filterRows} onClose={() => { panel.value = null; }} />}
       <div class="sheet-formula-bar">
         <input
           class="name-box"
@@ -994,6 +1087,7 @@ export function SheetView({ store, selectedVar, actions, onError, onCsv, onGraph
           </div>
         )}
       </div>
+      <div class="sheet-status" role="status"><span>{notice.value}</span>{stats && <StatsReadout stats={stats} />}</div>
     </div>
   );
 }
